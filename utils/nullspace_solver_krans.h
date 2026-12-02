@@ -52,7 +52,15 @@ namespace utils
     opt.tol_abs = 1e-14;
     opt.tol_rel = 1e-14;
 
-    auto basis = krans::solvers::find_nullspace_lobpcg(A, vf, opt);
+    decltype(krans::solvers::find_nullspace_lobpcg(A, vf, opt)) basis;
+    try
+    {
+      basis = krans::solvers::find_nullspace_lobpcg(A, vf, opt);
+    }
+    catch (const std::exception&)
+    {
+      return null_space(EA);
+    }
 
     // Under-converged -> fall back to the exact QR solver.
     if (static_cast<int>(basis.size()) < nullity) return null_space(EA);
