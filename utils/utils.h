@@ -1,6 +1,8 @@
 #ifndef UTILS_H
 #define UTILS_H
 
+#include <cstdlib>
+
 #include <so3Coeffs/wigner_backend.h>
 #include <so3Coeffs/SO3_CGC.h>
 #include <so3Coeffs/SO3_Racah.h>
@@ -21,6 +23,18 @@ namespace utils
   // but MPI_Init (and the SO3 caches) must run exactly once.
   // The first caller supplies argc/argv; later calls are no-ops.
   inline bool& initialized_flag()
+  {
+    static bool flag = false;
+    return flag;
+  }
+
+  inline bool& mpi_owned_flag()
+  {
+    static bool flag = false;
+    return flag;
+  }
+
+  inline bool& mpi_atexit_flag()
   {
     static bool flag = false;
     return flag;
@@ -50,8 +64,29 @@ namespace utils
     // atomic from inside an `omp single`). A superset of the old plain MPI_Init
     // (== THREAD_SINGLE): every existing call site is outside parallel regions,
     // so it stays valid. Modern MPIs always provide at least SERIALIZED.
-    int mpi_thread_provided = 0;
-    MPI_Init_thread(argc, argv, MPI_THREAD_SERIALIZED, &mpi_thread_provided);
+    //
+    // Guarded with MPI_Initialized so Python bindings work whether MPI was
+    // already initialized (e.g. by mpi4py) or not. When argc == nullptr
+    // (Python / no-args init), MPI_Finalize is deferred to process exit so
+    // initialize()/finalize() cycles within one Python session stay valid.
+    int mpi_already_init = 0;
+    MPI_Initialized(&mpi_already_init);
+    if (!mpi_already_init)
+    {
+      int mpi_thread_provided = 0;
+      MPI_Init_thread(argc, argv, MPI_THREAD_SERIALIZED, &mpi_thread_provided);
+      if (argc != nullptr)
+        mpi_owned_flag() = true;
+      else if (!mpi_atexit_flag())
+      {
+        mpi_atexit_flag() = true;
+        std::atexit([]() {
+          int fin = 0;
+          MPI_Finalized(&fin);
+          if (!fin) MPI_Finalize();
+        });
+      }
+    }
 #endif
   }
 
@@ -93,7 +128,13 @@ namespace utils
     initialized_flag() = false;
 
 #ifdef USE_MPI
-    MPI_Finalize();
+    if (mpi_owned_flag())
+    {
+      int mpi_finalized = 0;
+      MPI_Finalized(&mpi_finalized);
+      if (!mpi_finalized) MPI_Finalize();
+      mpi_owned_flag() = false;
+    }
 #endif
 
 #ifdef UTILS_SO3_FANO_CACHE
