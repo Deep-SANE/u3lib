@@ -191,7 +191,7 @@ namespace u3
       for (int i = 0; i < RME.rows(); i++)
         for (int j = 0; j < RME.cols(); j++)
           RME(i, j) *= phase;
-      RME = RME.transpose();
+      RME.transposeInPlace();
       bra_kappa = new_bra_kappa;
       ket_kappa = new_ket_kappa;
     }
@@ -200,7 +200,7 @@ namespace u3
       std::vector<int> new_bra_kappa, new_ket_kappa;
 
       RME = RME_Q(ket, bra, new_ket_kappa, new_bra_kappa);
-      RME = RME.transpose();
+      RME.transposeInPlace();
       bra_kappa = new_bra_kappa;
       ket_kappa = new_ket_kappa;
     }
