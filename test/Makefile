@@ -9,12 +9,7 @@ TEST_FLAGS = -I../include $(CXXFLAGS) -UNDEBUG
 all: test
 test: $(PROGRAMS)
 	@echo "Running u3lib tests (solver: $(NULLSPACE_SOLVER)); signed reference comparisons, no coefficient dumps"
-	@failed=0; for program in $(PROGRAMS); do \
-	  echo "=== $$program ==="; \
-	  if "$$program"; then :; else failed=1; fi; \
-	done; \
-	if [ $$failed -eq 0 ]; then echo "PASS: all test executables"; else echo "FAIL: one or more test executables"; fi; \
-	exit $$failed
+	@bash run_tests.sh "$(NULLSPACE_SOLVER)" $(PROGRAMS)
 
 # FORCE intentionally rebuilds EVERY executable on EVERY make test invocation.
 $(BIN)/test_%: test_%.cpp FORCE | $(BIN)

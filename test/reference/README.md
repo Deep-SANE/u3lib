@@ -41,6 +41,10 @@ A trailing colon is part of each label.
   channel bases for four adjoint irreps. These labels list left then right
   channels, while the structured C++ U9 accessor orders its axes as
   `(rhoAC,rhoBD,rhoAB_CD,rhoAB,rhoCD,rhoAC_BD)`.
+- `U9multi4:A:B:C:D:total:AB:CD:rhoAB:rhoCD:rhoAB_CD:AC:BD:rhoAC:rhoBD:rhoAC_BD:`
+  records a complete transformation between `(AB)(CD)` and `(AC)(BD)` channel
+  bases for four general external irreps, using the same structured-API axis
+  order as `U9multi`.
 - `U9tutorial:A:B:C:D:total:` records the Python tutorial's one-dimensional example;
   AB=CD=AC=BD=(2,0), and all six multiplicity indices are zero.
 
@@ -51,8 +55,10 @@ A trailing colon is part of each label.
 | U6 and Z6 | (2,0), (0,2), (2,1) | (2,1) | 5 x 5 |
 | U6 and Z6 | (1,1), (1,1), (1,1) | (1,1) | 8 x 8 |
 | U6 and Z6 | (2,2), (1,1), (1,1) | (2,2) | 10 x 10 |
+| U6 and Z6 | (4,3), (3,4), (1,0) | (1,0) | 3 x 3 |
 | U9 | four (1,1) irreps | (0,0) | 8 x 8 |
 | U9 | four (1,1) irreps | (1,1) | 32 x 32 |
+| U9 | (4,3), (3,4), (1,0), (0,1) | (0,0) | 3 x 3 |
 
 The first row contains the exact blocks in `python/tutorial.ipynb`, section 10:
 AB=(1,1), BC=(1,2) for U6 and AC=(2,2) for Z6. Rather than testing only those
@@ -129,3 +135,11 @@ caused the corresponding comparison and executable to fail, as intended.
 After adding the tutorial and multiplicity recoupling cases, all five executables
 passed 113 labeled checks against 7,089 documented values. Existing reference
 values were verified unchanged within tolerance before adding the new entries.
+
+After adding the LOBPCG-scale couplings `(4,3)x(3,4)->(0,0)`,
+`(4,3)x(3,4)->(1,1)`, `(4,4)x(4,4)->(1,1)`, the `(4,3)x(3,4)x(1,0)->(1,0)`
+U6/Z6 and `(4,3)x(3,4)x(1,0)x(0,1)->(0,0)` U9 recouplings, and
+`test_nullspace.cpp`, all six executables passed 132 labeled checks with
+`NULLSPACE_SOLVER=krans` (131 with `NULLSPACE_SOLVER=qr`) against 8,268
+documented values. All 7,089 previously tracked entries were preserved
+verbatim and verified within tolerance.

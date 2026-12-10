@@ -27,7 +27,8 @@ namespace test
 
   inline void multiplicity_u6z6(Suite& suite, Reference& ref, u3::irrep a,
                                 u3::irrep b, u3::irrep c, u3::irrep total,
-                                int expected_dimension)
+                                int expected_dimension,
+                                bool expect_total_multiplicity = true)
   {
     auto left = triple_channels(a, b, c, total);
     // U6 uses A x (B x C); multiplicity counts agree with (B x C) x A,
@@ -91,8 +92,12 @@ namespace test
                               r.total_rho),
                           value);
               }
-            require(total_multiplicity,
-                    "Expected nontrivial final coupling multiplicity");
+            if (expect_total_multiplicity)
+              require(total_multiplicity,
+                      "Expected nontrivial final coupling multiplicity");
+            else
+              require(pair_multiplicity,
+                      "Expected nontrivial pair multiplicity");
             if (a == b && b == c)
               require(pair_multiplicity,
                       "Expected nontrivial pair multiplicity");
@@ -182,6 +187,57 @@ namespace test
         });
   }
 
+  inline void multiplicity_u9_general(Suite& suite, Reference& ref, u3::irrep a,
+                                      u3::irrep b, u3::irrep c, u3::irrep d,
+                                      u3::irrep total, int expected_dimension)
+  {
+    suite.run(
+        "U9 " + irname(a) + "x" + irname(b) + "x" + irname(c) + "x" +
+            irname(d) + " -> " + irname(total) +
+            ": complete multiplicity matrix against documented values and "
+            "orthogonality",
+        [&]
+        {
+          auto left = four_channels(a, b, c, d, total);
+          auto right = four_channels(a, c, b, d, total);
+          require(left.size() == size_t(expected_dimension) &&
+                      right.size() == left.size(),
+                  "Complete U9 basis dimension");
+          Eigen::MatrixXd matrix(left.size(), right.size());
+          bool pair_multiplicity = false;
+          for (int i = 0; i < int(left.size()); ++i)
+            for (int j = 0; j < int(right.size()); ++j)
+            {
+              const auto& l = left[i];
+              const auto& r = right[j];
+              int rab = u3::Rho(a, b, l.first), rcd = u3::Rho(c, d, l.second),
+                  rl = u3::Rho(l.first, l.second, total);
+              int rac = u3::Rho(a, c, r.first), rbd = u3::Rho(b, d, r.second),
+                  rr = u3::Rho(r.first, r.second, total);
+              pair_multiplicity |= rab > 1 || rcd > 1 || rac > 1 || rbd > 1;
+              const auto block = u3::u3u9db().get_U3U9(
+                  a, b, c, d, l.first, l.second, r.first, r.second, total, rac,
+                  rbd, rl, rab, rcd, rr);
+              require(block.size() == size_t(rab * rcd * rl * rac * rbd * rr),
+                      "U9 block dimensions");
+              // The structured API's axis order is AC, BD, (AB CD), AB, CD, (AC
+              // BD).
+              double value = block(r.first_rho, r.second_rho, l.total_rho,
+                                   l.first_rho, l.second_rho, r.total_rho);
+              matrix(i, j) = value;
+              ref.check(key("U9multi4", irname(a), irname(b), irname(c),
+                            irname(d), irname(total), irname(l.first),
+                            irname(l.second), l.first_rho, l.second_rho,
+                            l.total_rho, irname(r.first), irname(r.second),
+                            r.first_rho, r.second_rho, r.total_rho),
+                        value);
+            }
+          require(pair_multiplicity, "Expected nontrivial pair multiplicity");
+          orthogonal(matrix, "U9 complete column orthogonality");
+          orthogonal(matrix.transpose(), "U9 complete row orthogonality");
+        });
+  }
+
   inline void recoupling(Suite& suite, Reference& ref)
   {
     // Full 2x2 recoupling matrices for three fundamentals with total (1,1).
@@ -260,8 +316,13 @@ namespace test
     multiplicity_u6z6(suite, ref, {2, 0}, {0, 2}, {2, 1}, {2, 1}, 5);
     multiplicity_u6z6(suite, ref, {1, 1}, {1, 1}, {1, 1}, {1, 1}, 8);
     multiplicity_u6z6(suite, ref, {2, 2}, {1, 1}, {1, 1}, {2, 2}, 10);
+    // Larger recouplings whose internal WigU3U2 calls cross the krans LOBPCG
+    // thresholds (e.g. (4,3)x(3,4)->(0,0) and (1,1)).
+    multiplicity_u6z6(suite, ref, {4, 3}, {3, 4}, {1, 0}, {1, 0}, 3, false);
     multiplicity_u9(suite, ref, {0, 0}, 8);
     multiplicity_u9(suite, ref, {1, 1}, 32);
+    multiplicity_u9_general(suite, ref, {4, 3}, {3, 4}, {1, 0}, {0, 1}, {0, 0},
+                            3);
     suite.run("U9 tutorial scalar-leg example against documented value and "
               "analytic identity",
               [&]

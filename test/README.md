@@ -6,7 +6,7 @@ From the u3lib root, after `make config`:
 make test
 ```
 
-Every invocation recompiles **all five** `test_*.cpp` executables into `bin/test/`,
+Every invocation recompiles **all six** `test_*.cpp` executables into `bin/test/`,
 then runs all of them. `make -j2 test` may compile in parallel; execution starts
 only after every executable has built. No interactive input is needed.
 The configured compiler, library initialization, the libwignernj Wigner backend
@@ -18,7 +18,8 @@ Each case prints `[TEST]` followed by `[PASS]` or `[FAIL]`, with its coupling or
 irrep and what is checked. Reference comparisons explicitly say “against
 documented values.” Coefficient values are not printed, including on failure;
 a failure identifies the offending reference label or mathematical identity.
-Each executable prints a summary, followed by an overall summary. Compilation
+Each executable prints a summary, followed by an overall summary table
+printed by `run_tests.sh`. Compilation
 errors, exceptions, failed checks, or a crashed executable make `make test` fail.
 Other executables still run after an executable fails.
 
@@ -48,7 +49,22 @@ Other executables still run after an executable fails.
   (32x32), plus the tutorial's scalar-leg identity. Every matrix entry is
   compared with a documented signed value; complete rows and columns are
   checked for orthogonality in the multiplicity cases. The 32x32 U9 case
-  exercises nontrivial multiplicities on all six coupling axes.
+  exercises nontrivial multiplicities on all six coupling axes. Also includes
+  complete 3x3 U6/Z6 matrices for `(4,3) x (3,4) x (1,0) -> (1,0)` and a 3x3
+  U9 matrix for `(4,3) x (3,4) x (1,0) x (0,1) -> (0,0)`, whose internal
+  `WigU3U2` calls cross the `krans` LOBPCG routing thresholds.
+- `test_nullspace.cpp`: directly targets the `krans` LOBPCG null-space route
+  (`mat.size() >= 10000` and `cols > 5 * nullity`) across both null-space paths
+  in the library: `E23E12` for canonical/physical couplings up to
+  `(6,6) x (6,6) -> (0,0)` (~2.9M matrix entries) and `(4,4) x (4,4) -> (4,4)`
+  (`rho=5`), and `Lprojection` for large-irrep physical transformations
+  `(13,14)/(14,13)`, `(14,14)` (including `RME_Q` symmetry and `m=-2`
+  transpose), `(20,20)`, and `(24,24)` (up to `300 x 304`). When built with
+  `NULLSPACE_SOLVER=krans`, it invokes `krans::solvers::find_nullspace_lobpcg`
+  directly to verify convergence without silent QR fallback, compares every
+  entry against QR, tests QR-fallback resilience on `(18,18)` `L=17`
+  (`kappa=8`), and checks OpenMP thread safety of concurrent
+  `null_space_krans` calls.
 
 All irrep labels below are SU(3) `(lambda,mu)`; normalized U(3) labels are
 `[lambda+mu,mu,0]`. Coefficient couplings:
@@ -65,6 +81,9 @@ All irrep labels below are SU(3) `(lambda,mu)`; normalized U(3) labels are
 | (5,3) | (1,1) | (5,3) |
 | (5,5) | (1,1) | (5,5) |
 | (5,0) | (0,5) | (0,0) |
+| (4,3) | (3,4) | (0,0) |
+| (4,3) | (3,4) | (1,1) |
+| (4,4) | (4,4) | (1,1) |
 
 This is representative coefficient coverage, not an exhaustive Cartesian
 product of all irreps. Conjugation/basis coverage is exhaustive within the bound.
