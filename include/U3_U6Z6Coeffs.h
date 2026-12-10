@@ -1,7 +1,10 @@
 #ifndef U3LIB_U3_U6Z6COEFFS_H
 #define U3LIB_U3_U6Z6COEFFS_H
 
+#include <algorithm>
 #include <cmath>
+#include <stdexcept>
+#include <string>
 #include <iostream>
 #include <map>
 #include <vector>
@@ -22,6 +25,46 @@
 
 namespace u3
 {
+  namespace detail
+  {
+    // Solve A X = B for the multiplicity part of a 6-recoupling coefficient (U(3)).
+    // A holds every row of the multiplicity-resolved coupling coefficients
+    // that the loops visit (not just the first mult of them): any mult rows
+    // can be linearly dependent, and then a square solve returns noise. The
+    // full system is overdetermined but consistent, so column-pivoting QR
+    // solves it exactly; stop if A is rank-deficient or the residual is not
+    // at round-off level.
+    inline Eigen::MatrixXd solve_all_rows(const Eigen::MatrixXd& A,
+                                          const Eigen::MatrixXd& B, int mult,
+                                          const char* what)
+    {
+      Eigen::ColPivHouseholderQR<Eigen::MatrixXd> qr(A);
+      qr.setThreshold(1e-10);
+      if (qr.rank() < mult)
+        throw std::runtime_error(std::string(what) +
+            ": the coupling coefficients have rank " +
+            std::to_string(qr.rank()) + " < multiplicity " +
+            std::to_string(mult));
+      Eigen::MatrixXd X = qr.solve(B);
+      double residual = (A * X - B).cwiseAbs().maxCoeff();
+      if (residual > 1e-9 * std::max(1.0, B.cwiseAbs().maxCoeff()))
+        throw std::runtime_error(std::string(what) +
+            ": inconsistent system, residual " + std::to_string(residual));
+      return X;
+    }
+
+    // make room for row r in A and B (new rows of B start at zero)
+    inline void reserve_row(Eigen::MatrixXd& A, Eigen::MatrixXd& B, int r)
+    {
+      if (r < A.rows()) return;
+      const auto old_rows = B.rows();
+      const auto rows = std::max<Eigen::Index>(2 * old_rows, r + 1);
+      A.conservativeResize(rows, A.cols());
+      B.conservativeResize(rows, B.cols());
+      B.bottomRows(rows - old_rows).setZero();
+    }
+  } // namespace detail
+
   // Input by users: u3A, u3B, u3ABC, u3C, u3AB, u3BC, all normalized
   inline auto
   U6(const u3::irrep& u3A, const std::vector<u3::gelfand>& gArrA,
@@ -55,15 +98,15 @@ namespace u3
     B.setZero();
 
     int r = 0;
-    bool done = false;
-    for (int n12A = u3A.n13(); n12A >= u3A.n23() && !done; n12A--)
+    for (int n12A = u3A.n13(); n12A >= u3A.n23(); n12A--)
     {
-      for (int n22A = u3A.n23(); n22A >= u3A.n33() && !done; n22A--)
+      for (int n22A = u3A.n23(); n22A >= u3A.n33(); n22A--)
       {
         auto accA_BC_acc = cA_BC->find_row(
             n12A, n22A, u3BC.n13(), u3BC.n23(), u3ABC.n13(), u3ABC.n23());
         if (!accA_BC_acc.allowed) continue;
 
+        detail::reserve_row(A, B, r);
         A.row(r) = cA_BC->get_row(accA_BC_acc);
 
         for (int n12B = u3B.n13(); n12B >= u3B.n23(); n12B--)
@@ -113,15 +156,15 @@ namespace u3
           }
         }
         r++;
-
-        if (r == rhoA_BCmax) done = true;
       }
     }
 
     // std::cout << A << std::endl;
     // std::cout << B << std::endl;
 
-    Eigen::MatrixXd X = A.householderQr().solve(B);
+    A.conservativeResize(r, A.cols());
+    B.conservativeResize(r, B.cols());
+    Eigen::MatrixXd X = detail::solve_all_rows(A, B, rhoA_BCmax, "u3::U6");
 
     // std::vector<double> U(rhoABmax * rhoAB_Cmax * rhoBCmax * rhoA_BCmax);
     U3U6<coeffs_t> U(rhoABmax, rhoAB_Cmax, rhoBCmax, rhoA_BCmax);
@@ -429,15 +472,15 @@ namespace u3
     B.setZero();
 
     int r = 0;
-    bool done = false;
-    for (int n12B = u3B.n13(); n12B >= u3B.n23() && !done; n12B--)
+    for (int n12B = u3B.n13(); n12B >= u3B.n23(); n12B--)
     {
-      for (int n22B = u3B.n23(); n22B >= u3B.n33() && !done; n22B--)
+      for (int n22B = u3B.n23(); n22B >= u3B.n33(); n22B--)
       {
         auto accAC_B_acc = cAC_B->find_row(
             u3AC.n13(), u3AC.n23(), n12B, n22B, u3ABC.n13(), u3ABC.n23());
         if (!accAC_B_acc.allowed) continue;
 
+        detail::reserve_row(A, B, r);
         A.row(r) = cAC_B->get_row(accAC_B_acc);
 
         for (int n12A = u3A.n13(); n12A >= u3A.n23(); n12A--)
@@ -488,15 +531,15 @@ namespace u3
           }
         }
         r++;
-
-        if (r == rhoAC_Bmax) done = true;
       }
     }
 
     // std::cout << A << std::endl;
     // std::cout << B << std::endl;
 
-    Eigen::MatrixXd X = A.householderQr().solve(B);
+    A.conservativeResize(r, A.cols());
+    B.conservativeResize(r, B.cols());
+    Eigen::MatrixXd X = detail::solve_all_rows(A, B, rhoAC_Bmax, "u3::Z6");
 
     // std::vector<double> Z(rhoABmax * rhoAB_Cmax * rhoACmax * rhoAC_Bmax);
     U3Z6<coeffs_t> Z(rhoABmax, rhoAB_Cmax, rhoACmax, rhoAC_Bmax);
