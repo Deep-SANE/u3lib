@@ -60,13 +60,7 @@ namespace
       lobpcg_res.col(i) =
           dynamic_cast<krans::EigenVectorAdapter&>(*basis[i]).view();
 
-#ifdef FIX_MULTIS_AMBIGUITY
-    Eigen::MatrixXd res_t = lobpcg_res.transpose();
-    utils::ReducedRowEchelon(res_t);
-    lobpcg_res = res_t.transpose();
-    utils::GramSchmidt(lobpcg_res);
-#endif
-    utils::SignConvention(lobpcg_res, 1e-12);
+    utils::canonicalize_nullspace(lobpcg_res);
 
     test::near(utils::nullspace_error(mat, lobpcg_res), 0.0,
                label + ": direct LOBPCG null-space residual", 1e-10, 0.0);

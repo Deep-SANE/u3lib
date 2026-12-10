@@ -3,6 +3,7 @@
 
 #define FIX_MULTIS_AMBIGUITY
 
+#include <algorithm>
 #include <cmath>
 
 #include <Eigen/Dense>
@@ -13,6 +14,24 @@
 
 namespace utils
 {
+  // Unified canonicalization tolerances shared by all nullspace backends
+  // (dense QR, sparse QR, and krans LOBPCG).
+  inline constexpr double kRrefTol = 1e-10;
+  inline constexpr double kGramSchmidtTol = 1e-12;
+  inline constexpr double kSignAnchorTol = 1e-10;
+  inline constexpr double kSignZeroTol = 1e-12;
+  inline constexpr double kNullspaceResidualTol = 1e-11;
+  inline constexpr double kSparseQrPivotTol = 1e-10;
+
+  // Scale-aware post-solve residual limit matching LOBPCG's relative criterion:
+  //   nullspace_error(A, res) < kNullspaceResidualTol * max(1.0, ||A||_F).
+  template <typename T>
+  inline double nullspace_residual_limit(const T& mat)
+  {
+    if (mat.rows() == 0 || mat.cols() == 0) return kNullspaceResidualTol;
+    return kNullspaceResidualTol * std::max(1.0, mat.norm());
+  }
+
   // Solving an upper square matrix by backward substitution
   inline Eigen::MatrixXd BackwardSubstitution(const Eigen::MatrixXd& mat,
                                               int nullity)
@@ -49,7 +68,7 @@ namespace utils
 
   // A function to perform the modified Gram-Schmidt orthonormalization -- a
   // more stable version of the traditional algorithm
-  inline void GramSchmidt(Eigen::MatrixXd& mat, double tol=1e-12)
+  inline void GramSchmidt(Eigen::MatrixXd& mat, double tol = kGramSchmidtTol)
   {
     int col_num = mat.cols();
 
@@ -92,7 +111,7 @@ namespace utils
   }
 
   // Reduced row echelon form to bring row-equivalent matricies to the canonical form
-  inline void ReducedRowEchelon(Eigen::MatrixXd& mat, double tol=1e-12)
+  inline void ReducedRowEchelon(Eigen::MatrixXd& mat, double tol = kRrefTol)
   {
     int rows = mat.rows();
     int cols = mat.cols();
@@ -146,19 +165,52 @@ namespace utils
     mat = (mat.array().abs() < tol).select(0.0, mat);
   }
 
-  inline void SignConvention(Eigen::MatrixXd& mat, double tol=1e-15)
+  // Anchor each column sign on the first entry with |entry| > sign_tol, then
+  // zero entries with |entry| <= zero_tol.
+  inline void SignConvention(Eigen::MatrixXd& mat,
+                             double sign_tol, double zero_tol)
   {
     for (int i = 0; i < mat.cols(); i++)
     {
       int j;
       for (j = 0; j < mat.rows(); j++)
-        if (std::fabs(mat(j, i)) > tol) break;
+        if (std::fabs(mat(j, i)) > sign_tol) break;
 
-      if (mat(j, i) < 0) mat.col(i) *= (-1.0);
+      if (j < mat.rows() && mat(j, i) < 0) mat.col(i) *= (-1.0);
 
       for (j = 0; j < mat.rows(); j++)
-        if (std::fabs(mat(j, i)) <= tol) mat(j, i) = 0.0;
+        if (std::fabs(mat(j, i)) <= zero_tol) mat(j, i) = 0.0;
     }
+  }
+
+  inline void SignConvention(Eigen::MatrixXd& mat, double tol)
+  {
+    SignConvention(mat, tol, tol);
+  }
+
+  inline void SignConvention(Eigen::MatrixXd& mat)
+  {
+    SignConvention(mat, kSignAnchorTol, kSignZeroTol);
+  }
+
+  // Canonicalize a right-nullspace basis (columns = basis vectors) identically
+  // across dense QR, sparse QR, and krans LOBPCG:
+  //   1. RREF on rows (mat^T) to fix multiplicity subspace ambiguity
+  //   2. Modified Gram-Schmidt to orthonormalize columns
+  //   3. SignConvention to anchor column signs and clean numerical noise
+  inline void canonicalize_nullspace(Eigen::MatrixXd& res,
+                                     double rref_tol = kRrefTol,
+                                     double gs_tol = kGramSchmidtTol,
+                                     double sign_tol = kSignAnchorTol,
+                                     double zero_tol = kSignZeroTol)
+  {
+#ifdef FIX_MULTIS_AMBIGUITY
+    Eigen::MatrixXd res_t = res.transpose();
+    ReducedRowEchelon(res_t, rref_tol);
+    res = res_t.transpose();
+#endif
+    GramSchmidt(res, gs_tol);
+    SignConvention(res, sign_tol, zero_tol);
   }
 
   // Solving the null space of a rectangular matrix
@@ -195,7 +247,7 @@ namespace utils
             qr;
 
         // Compute the qR decomposition of the projection matrix
-        qr.setPivotThreshold(1e-6);
+        qr.setPivotThreshold(kSparseQrPivotTol);
         qr.compute(spar_mat);
 
         // Get the upper triangular matrix and resize it to square
@@ -241,16 +293,9 @@ namespace utils
         nullSpace = qr.colsPermutation() * nullSpace;
       }
 
-#ifdef FIX_MULTIS_AMBIGUITY
-      Eigen::MatrixXd nullSpace_t = nullSpace.transpose();
-      ReducedRowEchelon(nullSpace_t);
-      nullSpace = nullSpace_t.transpose();
-#endif
+      canonicalize_nullspace(nullSpace);
 
-      GramSchmidt(nullSpace);
-      SignConvention(nullSpace);
-
-      assert(nullspace_error(mat, nullSpace) < 1e-6);
+      assert(nullspace_error(mat, nullSpace) < nullspace_residual_limit(mat));
 
       return nullSpace;
     }
@@ -272,7 +317,7 @@ namespace utils
           qr;
 
       // Compute the qR decomposition of the projection matrix
-      qr.setPivotThreshold(1e-6);
+      qr.setPivotThreshold(kSparseQrPivotTol);
       qr.compute(mat);
 
       // Get the upper triangular matrix and resize it to square
@@ -292,16 +337,9 @@ namespace utils
       Eigen::MatrixXd res = BackwardSubstitution(R, nullity);
       res = qr.colsPermutation() * res;
 
-#ifdef FIX_MULTIS_AMBIGUITY
-      Eigen::MatrixXd res_t = res.transpose();
-      ReducedRowEchelon(res_t);
-      res = res_t.transpose();
-#endif
-
-      GramSchmidt(res);
-      SignConvention(res);
+      canonicalize_nullspace(res);
       
-      assert(nullspace_error(mat, res) < 1e-8);
+      assert(nullspace_error(mat, res) < nullspace_residual_limit(mat));
 
       return res;
     }
