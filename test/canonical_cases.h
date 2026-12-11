@@ -71,5 +71,53 @@ namespace test
               orthogonal(v, "Full canonical CG orthonormality");
             }
           });
+
+    suite.run("Analytic WigU3U2 closed forms and 12-fold S3xZ2 symmetry",
+              [&]
+              {
+                // Compare wigU3U2db (analytic + 12-fold remap) against direct
+                // WigU3U2 solver across scalars, fund, antifund, 2x1-row,
+                // 2xdual-1-row, and full 12-element non-analytic orbits.
+                std::vector<std::tuple<u3::irrep, u3::irrep, u3::irrep>> cases = {
+                    {{0, 0}, {2, 1}, {2, 1}},
+                    {{2, 1}, {0, 0}, {2, 1}},
+                    {{2, 1}, {1, 2}, {0, 0}},
+                    {{2, 1}, {1, 0}, {3, 1}},
+                    {{2, 1}, {1, 0}, {1, 2}},
+                    {{2, 1}, {1, 0}, {2, 0}},
+                    {{2, 1}, {0, 1}, {1, 1}},
+                    {{2, 1}, {0, 1}, {3, 0}},
+                    {{2, 1}, {0, 1}, {2, 2}},
+                    {{1, 0}, {2, 1}, {3, 1}}, // swapped fundamental
+                    {{2, 1}, {1, 1}, {1, 0}}, // crossed fundamental
+                    {{3, 0}, {2, 0}, {5, 0}}, // 1-row k=0
+                    {{3, 0}, {2, 0}, {3, 1}}, // 1-row k=1
+                    {{3, 0}, {2, 0}, {1, 2}}, // 1-row k=2
+                    {{0, 3}, {0, 2}, {0, 5}}, // dual 1-row k=0
+                    {{0, 3}, {0, 2}, {2, 1}}, // dual 1-row k=2
+                    {{3, 0}, {1, 3}, {0, 2}}, // crossed 2x1-row
+                    {{2, 1}, {2, 0}, {2, 2}}, // non-analytic general m=1
+                };
+                for (const auto& [A, B, C] : cases)
+                {
+                  for (int op = 0; op < 12; ++op)
+                  {
+                    u3::irrep tA = A, tB = B, tC = C;
+                    for (int s = 0; s < 4 && u3::detail::kWig12Steps[op][s] != 0;
+                         ++s)
+                      u3::detail::apply_wigu3_triple_step(
+                          u3::detail::kWig12Steps[op][s], tA, tB, tC);
+                    auto ga = u3::gelfandBasis(tA), gb = u3::gelfandBasis(tB),
+                         gc = u3::gelfandBasis(tC);
+                    auto ref_tbl = u3::WigU3U2(tA, tB, tC, 1, -1, ga, gb, gc);
+                    auto db_tbl = u3::wigU3U2db().get_coeffs(tA, tB, tC);
+                    require(bool(db_tbl) && db_tbl->size() == ref_tbl.size(),
+                            "WigU3U2 analytic/12-fold size match");
+                    for (std::size_t row = 0; row < ref_tbl.size(); ++row)
+                      near(db_tbl->get_scalar(row), ref_tbl.get_scalar(row),
+                           "WigU3U2 analytic/12-fold vs solver", 1e-11, 1e-11);
+                  }
+                }
+              });
   }
 } // namespace test
