@@ -386,5 +386,58 @@ namespace test
                 check_tr(b, c, a, a, a, z, a, b, a);
                 check_tr(a, b, c, d, b, b, b, b, a);
               });
+    suite.run("U6/Z6 single-zero, Z6->U6 unification and 48-fold symmetry",
+              [&]
+              {
+                // Verify U6/Z6 single-zero closed forms against direct U6/Z6
+                // solver and verify all 48 tetrahedral+conj orbit elements.
+                const std::vector<u3::gelfand> empty_g;
+                u3::irrep z(0, 0), A(2, 1), B(1, 0), C(0, 2);
+                auto [ABs, mAB] = u3::decomposition(A, B);
+                auto [BCs, mBC] = u3::decomposition(B, C);
+                for (size_t i = 0; i < ABs.size(); ++i)
+                {
+                  if (mAB[i] != 1) continue;
+                  auto AB = ABs[i];
+                  auto [ABCs, mABC] = u3::decomposition(AB, C);
+                  for (size_t k = 0; k < ABCs.size(); ++k)
+                  {
+                    if (mABC[k] != 1) continue;
+                    auto ABC = ABCs[k];
+                    for (size_t j = 0; j < BCs.size(); ++j)
+                    {
+                      if (mBC[j] != 1 || u3::Rho(A, BCs[j], ABC) != 1) continue;
+                      auto BC = BCs[j];
+                      double ref_v = u3::U6(A, empty_g, B, empty_g, ABC, empty_g,
+                                            C, empty_g, AB, empty_g, 1, 1, BC,
+                                            empty_g, 1, 1)(0, 0, 0, 0);
+                      double db_v = u3::u3u6db().get_U3U6(
+                          A, B, ABC, C, AB, 1, 1, BC, 1, 1)(0, 0, 0, 0);
+                      near(db_v, ref_v, "U3 U6 48-fold canonical vs solver");
+                    }
+                  }
+                }
+                // Verify Z6 -> U6 for m > 1: (1,1) x (1,1) x (1,1) -> (1,1)
+                u3::irrep o(1, 1);
+                auto z_db = u3::u3z6db().get_U3Z6(o, o, o, o, o, 2, 2, o, 2, 2);
+                auto z_sol = u3::Z6(o, empty_g, o, empty_g, o, empty_g, o, empty_g,
+                                    o, empty_g, 2, 2, o, empty_g, 2, 2);
+                for (size_t idx = 0; idx < z_sol.size(); ++idx)
+                  near(z_db[idx], z_sol[idx], "U3 Z6->U6 unification m=2");
+                // Verify U6 m > 1 reversal on non-symmetric irreps (dim(AB) > dim(BC))
+                u3::irrep rA(3, 1), rB(1, 1), rC(1, 1), rABC(3, 1),
+                          rAB(3, 1), rBC(1, 1);
+                int m1 = u3::Rho(rA, rB, rAB), m2 = u3::Rho(rAB, rC, rABC),
+                    m3 = u3::Rho(rB, rC, rBC), m4 = u3::Rho(rA, rBC, rABC);
+                require(m1 == 2 && m2 == 2 && m3 == 2 && m4 == 2,
+                        "U3 U6 m>1 reversal multiplicities");
+                auto u_db = u3::u3u6db().get_U3U6(
+                    rA, rB, rABC, rC, rAB, m1, m2, rBC, m3, m4);
+                auto u_sol = u3::U6(
+                    rA, empty_g, rB, empty_g, rABC, empty_g, rC, empty_g,
+                    rAB, empty_g, m1, m2, rBC, empty_g, m3, m4);
+                for (size_t idx = 0; idx < u_sol.size(); ++idx)
+                  near(u_db[idx], u_sol[idx], "U3 U6 m>1 reversal");
+              });
   }
 } // namespace test

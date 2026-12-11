@@ -7,6 +7,7 @@
 #include <string>
 #include <iostream>
 #include <map>
+#include <span>
 #include <vector>
 
 #ifdef TIME_U3U6Z6
@@ -17,6 +18,7 @@
 
 #include "U3basis.h"
 #include "U3U2xU3U2.h"
+#include "internal/U3analytical.h"
 
 #include <Cache.h>
 #include <Int.h>
@@ -63,6 +65,111 @@ namespace u3
       B.conservativeResize(rows, B.cols());
       B.bottomRows(rows - old_rows).setZero();
     }
+
+    // Closed-form U(3) U6 when one of the six irreps is SU(3)-scalar:
+    //   A=0, B=0, C=0            -> +I_m (all m)
+    //   AB=0 (m=1)               -> Phi_3(A*, C; BC) * sqrt(dim(BC)/(dim(A)*dim(C)))
+    //   BC=0 (m=1)               -> Phi_3(A, B; AB)  * sqrt(dim(AB)/(dim(A)*dim(B)))
+    //   ABC=0 (m=1)              -> +1
+    inline bool
+    try_u3u6_zero(const u3::irrep& A, const u3::irrep& B, const u3::irrep& ABC,
+                  const u3::irrep& C, const u3::irrep& AB, int rAB, int rAB_C,
+                  const u3::irrep& BC, int rBC, int rA_BC, U3U6<coeffs_t>& U)
+    {
+      if (is_scalar(A))
+      {
+        for (int r = 0; r < rAB_C; ++r) U(0, r, r, 0) = 1.0;
+        return true;
+      }
+      if (is_scalar(B))
+      {
+        for (int r = 0; r < rAB_C; ++r) U(0, r, 0, r) = 1.0;
+        return true;
+      }
+      if (is_scalar(C))
+      {
+        for (int r = 0; r < rAB; ++r) U(r, 0, 0, r) = 1.0;
+        return true;
+      }
+      if (rAB == 1 && rAB_C == 1 && rBC == 1 && rA_BC == 1)
+      {
+        if (is_scalar(AB))
+        {
+          U[0] = phi3(A.conjugate(), C, BC) *
+                 std::sqrt(static_cast<double>(BC.dim()) /
+                           (static_cast<double>(A.dim()) *
+                            static_cast<double>(C.dim())));
+          return true;
+        }
+        if (is_scalar(BC))
+        {
+          U[0] = phi3(A, B, AB) *
+                 std::sqrt(static_cast<double>(AB.dim()) /
+                           (static_cast<double>(A.dim()) *
+                            static_cast<double>(B.dim())));
+          return true;
+        }
+        if (is_scalar(ABC))
+        {
+          U[0] = 1.0;
+          return true;
+        }
+      }
+      return false;
+    }
+
+    // Closed-form U(3) Z6 when one of the six irreps is SU(3)-scalar:
+    //   B=0, C=0                 -> +I_m (all m)
+    //   A=0 (m=1)                -> Phi_3(B, C; ABC)
+    //   AB=0 (m=1)               -> +sqrt(dim(AC)/(dim(A)*dim(C)))
+    //   AC=0 (m=1)               -> +sqrt(dim(AB)/(dim(A)*dim(B)))
+    //   ABC=0 (m=1)              -> Phi_3(A, B; AB)
+    // Note: A=0 with m > 1 is the interchange matrix Phi(B, C; ABC) itself
+    // and is intentionally NOT intercepted here.
+    inline bool
+    try_u3z6_zero(const u3::irrep& B, const u3::irrep& A, const u3::irrep& ABC,
+                  const u3::irrep& C, const u3::irrep& AB, int rAB, int rAB_C,
+                  const u3::irrep& AC, int rAC, int rAC_B, U3Z6<coeffs_t>& Z)
+    {
+      if (is_scalar(B))
+      {
+        for (int r = 0; r < rAB_C; ++r) Z(0, r, r, 0) = 1.0;
+        return true;
+      }
+      if (is_scalar(C))
+      {
+        for (int r = 0; r < rAB; ++r) Z(r, 0, 0, r) = 1.0;
+        return true;
+      }
+      if (rAB == 1 && rAB_C == 1 && rAC == 1 && rAC_B == 1)
+      {
+        if (is_scalar(A))
+        {
+          Z[0] = phi3(B, C, ABC);
+          return true;
+        }
+        if (is_scalar(AB))
+        {
+          Z[0] = std::sqrt(static_cast<double>(AC.dim()) /
+                           (static_cast<double>(A.dim()) *
+                            static_cast<double>(C.dim())));
+          return true;
+        }
+        if (is_scalar(AC))
+        {
+          Z[0] = std::sqrt(static_cast<double>(AB.dim()) /
+                           (static_cast<double>(A.dim()) *
+                            static_cast<double>(B.dim())));
+          return true;
+        }
+        if (is_scalar(ABC))
+        {
+          Z[0] = phi3(A, B, AB);
+          return true;
+        }
+      }
+      return false;
+    }
   } // namespace detail
 
   // Input by users: u3A, u3B, u3ABC, u3C, u3AB, u3BC, all normalized
@@ -83,6 +190,13 @@ namespace u3
 
     auto& racahs = utils::racahs();
     auto& wigU3U2db = u3::wigU3U2db();
+
+    {
+      U3U6<coeffs_t> U_zero(rhoABmax, rhoAB_Cmax, rhoBCmax, rhoA_BCmax);
+      if (detail::try_u3u6_zero(u3A, u3B, u3ABC, u3C, u3AB, rhoABmax,
+                                rhoAB_Cmax, u3BC, rhoBCmax, rhoA_BCmax, U_zero))
+        return U_zero;
+    }
 
     // The four U3xU2 tables used below are keyed by irrep triples only:
     // fetch each once (one concurrent-map visit apiece) and resolve rows
@@ -343,68 +457,12 @@ namespace u3
               static_cast<size_t>(rhoA_BCmax)};
     }
 
-    // pass by values to normalize irreps
-    value_type get(u3::irrep u3A, u3::irrep u3B, u3::irrep u3ABC, u3::irrep u3C, 
-                    u3::irrep u3AB, int rhoABmax, int rhoAB_Cmax,
-                    u3::irrep u3BC, int rhoBCmax, int rhoA_BCmax)
-    {
-      if (rhoABmax == 0 || rhoAB_Cmax == 0 || rhoBCmax == 0 || rhoA_BCmax == 0)
-        return {};
-
-      u3A.normalize();
-      u3B.normalize();
-      u3C.normalize();
-      u3AB.normalize();
-      u3BC.normalize();
-      u3ABC.normalize();
-
-      assert(rhoABmax == Rho(u3A,u3B,u3AB)); 
-      assert(rhoAB_Cmax == Rho(u3AB,u3C,u3ABC));
-      assert(rhoBCmax == Rho(u3B,u3C,u3BC)); 
-      assert(rhoA_BCmax == Rho(u3A,u3BC,u3ABC));
-      
-#ifdef U3LIB_ENABLE_U3U6_CACHE
-      std::array<utils::UInt8, 12> safe_key = {
-        u3A.n13(), u3A.n23(), u3B.n13(), u3B.n23(),
-        u3ABC.n13(), u3ABC.n23(), u3C.n13(), u3C.n23(),
-        u3AB.n13(), u3AB.n23(), u3BC.n13(), u3BC.n23()};
-
-      uint64_t key_1 = 
-        (uint64_t(safe_key[0]) << 56) | (uint64_t(safe_key[1]) << 48) |
-        (uint64_t(safe_key[2]) << 40) | (uint64_t(safe_key[3]) << 32) |
-        (uint64_t(safe_key[4]) << 24) | (uint64_t(safe_key[5]) << 16) |
-        (uint64_t(safe_key[6]) << 8) | uint64_t(safe_key[7]);
-
-      uint32_t key_2 = 
-        (uint32_t(safe_key[8]) << 24) | (uint32_t(safe_key[9]) << 16) |
-        (uint32_t(safe_key[10]) << 8) | uint32_t(safe_key[11]);
-
-      key_type key = {key_1, key_2};
-      /*
-      key_type key = {safe_key[0], safe_key[1], safe_key[2],
-                      safe_key[3], safe_key[4], safe_key[5],
-                      safe_key[6], safe_key[7], safe_key[8],
-                      safe_key[9], safe_key[10], safe_key[11]};
-      */
-
-      auto producer = [&u3A, &u3B, &u3ABC, &u3C, 
-                       &u3AB, &rhoABmax, &rhoAB_Cmax, 
-                       &u3BC, &rhoBCmax, &rhoA_BCmax](key_type)
-      { 
-        return compute(u3A, u3B, u3ABC, u3C, u3AB, rhoABmax, rhoAB_Cmax,
-                                             u3BC, rhoBCmax, rhoA_BCmax);
-      };
-
-      auto accessor = [](const auto& element) { *p_result_ = element.second; };
-
-      cache_.visit(key, producer, accessor);
-#else
-      *p_result_ = compute(u3A, u3B, u3ABC, u3C, u3AB, rhoABmax, rhoAB_Cmax,
-                                                 u3BC, rhoBCmax, rhoA_BCmax);
-#endif
-
-      return *p_result_;
-    }
+    // pass by values to normalize irreps (defined after U3Z6_db so m > 1
+    // reversal can fetch cached interchange matrices Phi = Z6(A=0)).
+    inline value_type get(u3::irrep u3A, u3::irrep u3B, u3::irrep u3ABC,
+                          u3::irrep u3C, u3::irrep u3AB, int rhoABmax,
+                          int rhoAB_Cmax, u3::irrep u3BC, int rhoBCmax,
+                          int rhoA_BCmax);
 
     // TO BE REMOVED IN THE FUTURE:
     value_type get(
@@ -422,50 +480,8 @@ namespace u3
       int rhoABmax = Rho(u3A,u3B,u3AB), rhoAB_Cmax = Rho(u3AB,u3C,u3ABC),
           rhoBCmax = Rho(u3B,u3C,u3BC), rhoA_BCmax = Rho(u3A,u3BC,u3ABC);
 
-      if (rhoABmax == 0 || rhoAB_Cmax == 0 || rhoBCmax == 0 || rhoA_BCmax == 0)
-        return {}; 
-      
-#ifdef U3LIB_ENABLE_U3U6_CACHE
-      std::array<utils::UInt8, 12> safe_key = {
-        u3A.n13(), u3A.n23(), u3B.n13(), u3B.n23(),
-        u3ABC.n13(), u3ABC.n23(), u3C.n13(), u3C.n23(),
-        u3AB.n13(), u3AB.n23(), u3BC.n13(), u3BC.n23()};
-
-      uint64_t key_1 = 
-        (uint64_t(safe_key[0]) << 56) | (uint64_t(safe_key[1]) << 48) |
-        (uint64_t(safe_key[2]) << 40) | (uint64_t(safe_key[3]) << 32) |
-        (uint64_t(safe_key[4]) << 24) | (uint64_t(safe_key[5]) << 16) |
-        (uint64_t(safe_key[6]) << 8) | uint64_t(safe_key[7]);
-
-      uint32_t key_2 = 
-        (uint32_t(safe_key[8]) << 24) | (uint32_t(safe_key[9]) << 16) |
-        (uint32_t(safe_key[10]) << 8) | uint32_t(safe_key[11]);
-
-      key_type key = {key_1, key_2};
-      /*
-      key_type key = {safe_key[0], safe_key[1], safe_key[2],
-                      safe_key[3], safe_key[4], safe_key[5],
-                      safe_key[6], safe_key[7], safe_key[8],
-                      safe_key[9], safe_key[10], safe_key[11]};
-      */
-
-      auto producer = [&u3A, &u3B, &u3ABC, &u3C, 
-                       &u3AB, &rhoABmax, &rhoAB_Cmax, 
-                       &u3BC, &rhoBCmax, &rhoA_BCmax](key_type)
-      { 
-        return compute(u3A, u3B, u3ABC, u3C, u3AB, rhoABmax, rhoAB_Cmax,
-                                             u3BC, rhoBCmax, rhoA_BCmax);
-      };
-
-      auto accessor = [](const auto& element) { *p_result_ = element.second; };
-
-      cache_.visit(key, producer, accessor);
-#else
-      *p_result_ = compute(u3A, u3B, u3ABC, u3C, u3AB, rhoABmax, rhoAB_Cmax,
-                                                 u3BC, rhoBCmax, rhoA_BCmax);
-#endif
-
-      return *p_result_;
+      return get(u3A, u3B, u3ABC, u3C, u3AB, rhoABmax, rhoAB_Cmax,
+                 u3BC, rhoBCmax, rhoA_BCmax);
     }
   
     friend U3U6_db& u3u6db();
@@ -500,6 +516,13 @@ namespace u3
 
     auto& racahs = utils::racahs();
     auto& wigU3U2db = u3::wigU3U2db();
+
+    {
+      U3Z6<coeffs_t> Z_zero(rhoABmax, rhoAB_Cmax, rhoACmax, rhoAC_Bmax);
+      if (detail::try_u3z6_zero(u3B, u3A, u3ABC, u3C, u3AB, rhoABmax,
+                                rhoAB_Cmax, u3AC, rhoACmax, rhoAC_Bmax, Z_zero))
+        return Z_zero;
+    }
 
     // Fetch the four U3xU2 tables once (irrep-triple keys), resolve rows
     // locally in the loop nest (see U6 above).
@@ -780,11 +803,112 @@ namespace u3
       assert(rhoACmax == Rho(u3A,u3C,u3AC)); 
       assert(rhoAC_Bmax == Rho(u3AC,u3B,u3ABC));
 
+      // Single-zero analytical closed forms (all except A=0 with m > 1, which
+      // is the interchange matrix Phi(B, C; ABC) itself).
+      {
+        U3Z6<coeffs_t> Z_zero(rhoABmax, rhoAB_Cmax, rhoACmax, rhoAC_Bmax);
+        if (detail::try_u3z6_zero(u3B, u3A, u3ABC, u3C, u3AB, rhoABmax,
+                                  rhoAB_Cmax, u3AC, rhoACmax, rhoAC_Bmax,
+                                  Z_zero))
+          return std::move(Z_zero.data());
+      }
+
+      // Unify Z6 into U6 for all non-scalar A (valid for all multiplicities):
+      //   Z6(B,A,ABC,C;AB,AC) = Phi(A,B;AB) * U6(B,A,ABC,C;AB,AC) * Phi(B,AC;ABC).
+      // For m=1 on (AB, AC_B), just sign-flip U6 directly (zero Z6 cache entry).
+      // For m > 1 on AB or AC_B, compute from U6 + Phi on miss and cache the
+      // transformed block so repeated cache hits avoid Phi lookups/contractions.
+      if (!detail::is_scalar(u3A))
+      {
+        if (rhoABmax == 1 && rhoAC_Bmax == 1)
+        {
+          auto u6_vec = u3u6db().get(u3B, u3A, u3ABC, u3C, u3AB, rhoABmax,
+                                     rhoAB_Cmax, u3AC, rhoACmax, rhoAC_Bmax);
+          const double sgn =
+              detail::phi3(u3A, u3B, u3AB) * detail::phi3(u3B, u3AC, u3ABC);
+          if (sgn < 0.0)
+          {
+            for (double& v : u6_vec) v = -v;
+          }
+          return u6_vec;
+        }
+        auto compute_from_u6 = [&]() -> value_type
+        {
+          auto u6_vec = u3u6db().get(u3B, u3A, u3ABC, u3C, u3AB, rhoABmax,
+                                     rhoAB_Cmax, u3AC, rhoACmax, rhoAC_Bmax);
+          const U3U6<std::span<const double>> u6(
+              u6_vec, static_cast<size_t>(rhoABmax),
+              static_cast<size_t>(rhoAB_Cmax), static_cast<size_t>(rhoACmax),
+              static_cast<size_t>(rhoAC_Bmax));
+          const u3::irrep z3(0, 0);
+          value_type pAB_vec =
+              (rhoABmax == 1)
+                  ? value_type{detail::phi3(u3A, u3B, u3AB)}
+                  : get(u3A, z3, u3AB, u3B, u3A, 1, rhoABmax, u3B, 1, rhoABmax);
+          value_type pBAC_vec =
+              (rhoAC_Bmax == 1)
+                  ? value_type{detail::phi3(u3B, u3AC, u3ABC)}
+                  : get(u3B, z3, u3ABC, u3AC, u3B, 1, rhoAC_Bmax, u3AC, 1,
+                        rhoAC_Bmax);
+
+          U3Z6<coeffs_t> out(rhoABmax, rhoAB_Cmax, rhoACmax, rhoAC_Bmax);
+          for (int a = 0; a < rhoABmax; ++a)
+            for (int b = 0; b < rhoAB_Cmax; ++b)
+              for (int c = 0; c < rhoACmax; ++c)
+                for (int d = 0; d < rhoAC_Bmax; ++d)
+                {
+                  double val = 0.0;
+                  for (int ap = 0; ap < rhoABmax; ++ap)
+                  {
+                    const double pa =
+                        pAB_vec[static_cast<size_t>(a) * rhoABmax + ap];
+                    if (pa == 0.0) continue;
+                    for (int dp = 0; dp < rhoAC_Bmax; ++dp)
+                      val += pa * u6(ap, b, c, dp) *
+                             pBAC_vec[static_cast<size_t>(dp) * rhoAC_Bmax + d];
+                  }
+                  out(a, b, c, d) = (std::fabs(val) < 1e-14) ? 0.0 : val;
+                }
+          return std::move(out.data());
+        };
+
+#ifdef U3LIB_ENABLE_U3Z6_CACHE
+        std::array<utils::UInt8, 12> sk = {
+            u3B.n13(), u3B.n23(), u3A.n13(), u3A.n23(),
+            u3ABC.n13(), u3ABC.n23(), u3C.n13(), u3C.n23(),
+            u3AB.n13(), u3AB.n23(), u3AC.n13(), u3AC.n23()};
+        uint64_t k1 =
+            (uint64_t(sk[0]) << 56) | (uint64_t(sk[1]) << 48) |
+            (uint64_t(sk[2]) << 40) | (uint64_t(sk[3]) << 32) |
+            (uint64_t(sk[4]) << 24) | (uint64_t(sk[5]) << 16) |
+            (uint64_t(sk[6]) << 8) | uint64_t(sk[7]);
+        uint32_t k2 =
+            (uint32_t(sk[8]) << 24) | (uint32_t(sk[9]) << 16) |
+            (uint32_t(sk[10]) << 8) | uint32_t(sk[11]);
+        key_type key = {k1, k2};
+        value_type res;
+        auto producer = [&compute_from_u6](key_type)
+        { return compute_from_u6(); };
+        auto accessor = [&res](const auto& element) { res = element.second; };
+        cache_.visit(key, producer, accessor);
+        return res;
+#else
+        return compute_from_u6();
+#endif
+      }
+
+      // Remaining case: A == 0 with m > 1, the m x m interchange matrix
+      // Phi(B, C; ABC) = Z6(B, 0, ABC, C; B, C). Transpose symmetry swaps B <-> C.
+      const bool swap_bc = (detail::pack_su3(u3C) < detail::pack_su3(u3B));
+      const u3::irrep& B_c = swap_bc ? u3C : u3B;
+      const u3::irrep& C_c = swap_bc ? u3B : u3C;
+      const int m = rhoAB_Cmax;
+
 #ifdef U3LIB_ENABLE_U3Z6_CACHE
       std::array<utils::UInt8, 12> safe_key = {
-        u3B.n13(), u3B.n23(), u3A.n13(), u3A.n23(),
-        u3ABC.n13(), u3ABC.n23(), u3C.n13(), u3C.n23(),
-        u3AB.n13(), u3AB.n23(), u3AC.n13(), u3AC.n23()};
+        B_c.n13(), B_c.n23(), u3A.n13(), u3A.n23(),
+        u3ABC.n13(), u3ABC.n23(), C_c.n13(), C_c.n23(),
+        B_c.n13(), B_c.n23(), C_c.n13(), C_c.n23()};
 
       uint64_t key_1 = 
         (uint64_t(safe_key[0]) << 56) | (uint64_t(safe_key[1]) << 48) |
@@ -797,29 +921,24 @@ namespace u3
         (uint32_t(safe_key[10]) << 8) | uint32_t(safe_key[11]);
 
       key_type key = {key_1, key_2};
-      /*
-      key_type key = {safe_key[0], safe_key[1], safe_key[2],
-                      safe_key[3], safe_key[4], safe_key[5],
-                      safe_key[6], safe_key[7], safe_key[8],
-                      safe_key[9], safe_key[10], safe_key[11]};
-      */
-      auto producer = [&u3B, &u3A, &u3ABC, &u3C, 
-                       &u3AB, &rhoABmax, &rhoAB_Cmax,
-                       &u3AC, &rhoACmax, &rhoAC_Bmax](key_type)
-      { 
-        return compute(u3B, u3A, u3ABC, u3C, u3AB, rhoABmax, rhoAB_Cmax,
-                                             u3AC, rhoACmax, rhoAC_Bmax);
+      auto producer = [&B_c, &u3A, &u3ABC, &C_c, m](key_type)
+      {
+        return compute(B_c, u3A, u3ABC, C_c, B_c, 1, m, C_c, 1, m);
       };
 
-      auto accessor = [](const auto& element) { *p_result_ = element.second; };
-
+      value_type res;
+      auto accessor = [&res](const auto& element) { res = element.second; };
       cache_.visit(key, producer, accessor);
 #else
-      *p_result_ = compute(u3B, u3A, u3ABC, u3C, u3AB, rhoABmax, rhoAB_Cmax,
-                                                 u3AC, rhoACmax, rhoAC_Bmax);
+      value_type res = compute(B_c, u3A, u3ABC, C_c, B_c, 1, m, C_c, 1, m);
 #endif
-
-      return *p_result_;
+      if (!swap_bc) return res;
+      value_type tr(res.size());
+      for (int i = 0; i < m; ++i)
+        for (int j = 0; j < m; ++j)
+          tr[static_cast<size_t>(i) * m + j] =
+              res[static_cast<size_t>(j) * m + i];
+      return tr;
     }
 
     // TO BE REMOVED IN THE FUTURE:
@@ -838,49 +957,8 @@ namespace u3
       int rhoABmax = Rho(u3A,u3B,u3AB), rhoAB_Cmax = Rho(u3AB,u3C,u3ABC),
           rhoACmax = Rho(u3A,u3C,u3AC), rhoAC_Bmax = Rho(u3AC,u3B,u3ABC);
 
-      if (rhoABmax == 0 || rhoAB_Cmax == 0 || rhoACmax == 0 || rhoAC_Bmax == 0)
-        return {}; 
-      
-#ifdef U3LIB_ENABLE_U3Z6_CACHE
-      std::array<utils::UInt8, 12> safe_key = {
-        u3B.n13(), u3B.n23(), u3A.n13(), u3A.n23(),
-        u3ABC.n13(), u3ABC.n23(), u3C.n13(), u3C.n23(),
-        u3AB.n13(), u3AB.n23(), u3AC.n13(), u3AC.n23()};
-
-      uint64_t key_1 = 
-        (uint64_t(safe_key[0]) << 56) | (uint64_t(safe_key[1]) << 48) |
-        (uint64_t(safe_key[2]) << 40) | (uint64_t(safe_key[3]) << 32) |
-        (uint64_t(safe_key[4]) << 24) | (uint64_t(safe_key[5]) << 16) |
-        (uint64_t(safe_key[6]) << 8) | uint64_t(safe_key[7]);
-
-      uint32_t key_2 = 
-        (uint32_t(safe_key[8]) << 24) | (uint32_t(safe_key[9]) << 16) |
-        (uint32_t(safe_key[10]) << 8) | uint32_t(safe_key[11]);
-
-      key_type key = {key_1, key_2};
-      /*
-      key_type key = {safe_key[0], safe_key[1], safe_key[2],
-                      safe_key[3], safe_key[4], safe_key[5],
-                      safe_key[6], safe_key[7], safe_key[8],
-                      safe_key[9], safe_key[10], safe_key[11]};
-      */
-      auto producer = [&u3B, &u3A, &u3ABC, &u3C, 
-                       &u3AB, &rhoABmax, &rhoAB_Cmax,
-                       &u3AC, &rhoACmax, &rhoAC_Bmax](key_type)
-      { 
-        return compute(u3B, u3A, u3ABC, u3C, u3AB, rhoABmax, rhoAB_Cmax,
-                                             u3AC, rhoACmax, rhoAC_Bmax);
-      };
-
-      auto accessor = [](const auto& element) { *p_result_ = element.second; };
-
-      cache_.visit(key, producer, accessor);
-#else
-      *p_result_ = compute(u3B, u3A, u3ABC, u3C, u3AB, rhoABmax, rhoAB_Cmax,
-                                                 u3AC, rhoACmax, rhoAC_Bmax);
-#endif
-
-      return *p_result_;
+      return get(u3B, u3A, u3ABC, u3C, u3AB, rhoABmax, rhoAB_Cmax,
+                 u3AC, rhoACmax, rhoAC_Bmax);
     }
 
     friend U3Z6_db& u3z6db();
@@ -895,6 +973,201 @@ namespace u3
     static U3Z6_db u3z6db;
 
     return u3z6db;
+  }
+
+  inline U3U6_db::value_type
+  U3U6_db::get(u3::irrep u3A, u3::irrep u3B, u3::irrep u3ABC, u3::irrep u3C,
+               u3::irrep u3AB, int rhoABmax, int rhoAB_Cmax, u3::irrep u3BC,
+               int rhoBCmax, int rhoA_BCmax)
+  {
+    if (rhoABmax == 0 || rhoAB_Cmax == 0 || rhoBCmax == 0 || rhoA_BCmax == 0)
+      return {};
+
+    u3A.normalize();
+    u3B.normalize();
+    u3C.normalize();
+    u3AB.normalize();
+    u3BC.normalize();
+    u3ABC.normalize();
+
+    assert(rhoABmax == Rho(u3A, u3B, u3AB));
+    assert(rhoAB_Cmax == Rho(u3AB, u3C, u3ABC));
+    assert(rhoBCmax == Rho(u3B, u3C, u3BC));
+    assert(rhoA_BCmax == Rho(u3A, u3BC, u3ABC));
+
+    // Bypass cache for all six single-zero closed forms.
+    {
+      U3U6<coeffs_t> U_zero(rhoABmax, rhoAB_Cmax, rhoBCmax, rhoA_BCmax);
+      if (detail::try_u3u6_zero(u3A, u3B, u3ABC, u3C, u3AB, rhoABmax,
+                                rhoAB_Cmax, u3BC, rhoBCmax, rhoA_BCmax, U_zero))
+        return std::move(U_zero.data());
+    }
+
+    auto make_key = [](const u3::irrep& A, const u3::irrep& B,
+                       const u3::irrep& ABC, const u3::irrep& C,
+                       const u3::irrep& AB, const u3::irrep& BC) -> key_type
+    {
+      std::array<utils::UInt8, 12> sk = {
+          A.n13(), A.n23(), B.n13(), B.n23(), ABC.n13(), ABC.n23(),
+          C.n13(), C.n23(), AB.n13(), AB.n23(), BC.n13(), BC.n23()};
+      uint64_t k1 =
+          (uint64_t(sk[0]) << 56) | (uint64_t(sk[1]) << 48) |
+          (uint64_t(sk[2]) << 40) | (uint64_t(sk[3]) << 32) |
+          (uint64_t(sk[4]) << 24) | (uint64_t(sk[5]) << 16) |
+          (uint64_t(sk[6]) << 8) | uint64_t(sk[7]);
+      uint32_t k2 =
+          (uint32_t(sk[8]) << 24) | (uint32_t(sk[9]) << 16) |
+          (uint32_t(sk[10]) << 8) | uint32_t(sk[11]);
+      return {k1, k2};
+    };
+
+    const bool all_m1 = (rhoABmax == 1 && rhoAB_Cmax == 1 && rhoBCmax == 1 &&
+                         rhoA_BCmax == 1);
+
+    if (all_m1)
+    {
+      // All 6 irreps are non-scalar here (all 6 single-zero m=1 cases returned
+      // above). Canonicalize under the 48-fold tetrahedral + conjugation group,
+      // choosing the representative with largest dim(BC) and dim(ABC).
+      const std::array<u3::irrep, 6> orig = {u3A, u3B, u3ABC, u3C, u3AB, u3BC};
+      const auto res = detail::canonicalize_u6_48(
+          orig, detail::pack_su3,
+          [](const u3::irrep& r) { return ((r.lam() + r.mu()) & 1) != 0; },
+          [](const u3::irrep&) { return false; });
+      const auto& cn = res.canon;
+
+      value_type cached;
+#ifdef U3LIB_ENABLE_U3U6_CACHE
+      const key_type key =
+          make_key(cn[0], cn[1], cn[2], cn[3], cn[4], cn[5]);
+      auto producer = [&cn](key_type)
+      {
+        return compute(cn[0], cn[1], cn[2], cn[3], cn[4], 1, 1, cn[5], 1, 1);
+      };
+      auto accessor = [&cached](const auto& element)
+      { cached = element.second; };
+      cache_.visit(key, producer, accessor);
+#else
+      cached = compute(cn[0], cn[1], cn[2], cn[3], cn[4], 1, 1, cn[5], 1, 1);
+#endif
+      double v = res.scale * cached[0];
+      if (std::fabs(v) < 1e-14) v = 0.0;
+      return {v};
+    }
+
+    // Multiplicity > 1: exact reversal symmetry U6(A,B,ABC,C;AB,BC) <->
+    // U6(C,B,ABC,A;BC,AB) holds for ALL m. Pin the larger of (AB, BC) to BC
+    // (highest weight) to minimize the solver loop volume and deduplicate.
+    const int dAB = u3AB.dim();
+    const int dBC = u3BC.dim();
+    const std::array<uint32_t, 4> cur_ord = {
+        detail::pack_su3(u3A), detail::pack_su3(u3C), detail::pack_su3(u3AB),
+        detail::pack_su3(u3BC)};
+    const std::array<uint32_t, 4> rev_ord = {
+        detail::pack_su3(u3C), detail::pack_su3(u3A), detail::pack_su3(u3BC),
+        detail::pack_su3(u3AB)};
+    const bool use_rev = (dAB > dBC) || (dAB == dBC && rev_ord < cur_ord);
+
+    if (!use_rev)
+    {
+      value_type res;
+#ifdef U3LIB_ENABLE_U3U6_CACHE
+      const key_type key = make_key(u3A, u3B, u3ABC, u3C, u3AB, u3BC);
+      auto producer = [&u3A, &u3B, &u3ABC, &u3C, &u3AB, &u3BC, rhoABmax,
+                       rhoAB_Cmax, rhoBCmax, rhoA_BCmax](key_type)
+      {
+        return compute(u3A, u3B, u3ABC, u3C, u3AB, rhoABmax, rhoAB_Cmax, u3BC,
+                       rhoBCmax, rhoA_BCmax);
+      };
+      auto accessor = [&res](const auto& element) { res = element.second; };
+      cache_.visit(key, producer, accessor);
+#else
+      res = compute(u3A, u3B, u3ABC, u3C, u3AB, rhoABmax, rhoAB_Cmax, u3BC,
+                    rhoBCmax, rhoA_BCmax);
+#endif
+      return res;
+    }
+
+    // Compute/fetch reversed U6(C, B, ABC, A; BC, AB) on cache miss and
+    // transform back via the four interchange matrices Phi, caching the
+    // transformed result under key_orig so hot cache hits do zero extra work.
+    auto compute_via_rev = [&]() -> value_type
+    {
+      value_type ur_vec;
+#ifdef U3LIB_ENABLE_U3U6_CACHE
+      const key_type key_rev = make_key(u3C, u3B, u3ABC, u3A, u3BC, u3AB);
+      auto prod_rev = [&u3A, &u3B, &u3ABC, &u3C, &u3AB, &u3BC, rhoABmax,
+                       rhoAB_Cmax, rhoBCmax, rhoA_BCmax](key_type)
+      {
+        return compute(u3C, u3B, u3ABC, u3A, u3BC, rhoBCmax, rhoA_BCmax, u3AB,
+                       rhoABmax, rhoAB_Cmax);
+      };
+      auto acc_rev = [&ur_vec](const auto& element)
+      { ur_vec = element.second; };
+      cache_.visit(key_rev, prod_rev, acc_rev);
+#else
+      ur_vec = compute(u3C, u3B, u3ABC, u3A, u3BC, rhoBCmax, rhoA_BCmax, u3AB,
+                       rhoABmax, rhoAB_Cmax);
+#endif
+
+      const U3U6<std::span<const double>> ur(
+          ur_vec, static_cast<size_t>(rhoBCmax),
+          static_cast<size_t>(rhoA_BCmax), static_cast<size_t>(rhoABmax),
+          static_cast<size_t>(rhoAB_Cmax));
+      const u3::irrep z3(0, 0);
+      auto get_phi = [&z3](const u3::irrep& X, const u3::irrep& Y,
+                           const u3::irrep& Z, int m) -> value_type
+      {
+        if (m == 1) return {detail::phi3(X, Y, Z)};
+        return u3z6db().get(X, z3, Z, Y, X, 1, m, Y, 1, m);
+      };
+      const auto pAB = get_phi(u3A, u3B, u3AB, rhoABmax);
+      const auto pABC1 = get_phi(u3AB, u3C, u3ABC, rhoAB_Cmax);
+      const auto pBC = get_phi(u3B, u3C, u3BC, rhoBCmax);
+      const auto pABC2 = get_phi(u3A, u3BC, u3ABC, rhoA_BCmax);
+
+      U3U6<coeffs_t> out(rhoABmax, rhoAB_Cmax, rhoBCmax, rhoA_BCmax);
+      for (int a = 0; a < rhoABmax; ++a)
+        for (int b = 0; b < rhoAB_Cmax; ++b)
+          for (int c = 0; c < rhoBCmax; ++c)
+            for (int d = 0; d < rhoA_BCmax; ++d)
+            {
+              double val = 0.0;
+              for (int ap = 0; ap < rhoABmax; ++ap)
+              {
+                const double fa = pAB[static_cast<size_t>(a) * rhoABmax + ap];
+                if (fa == 0.0) continue;
+                for (int bp = 0; bp < rhoAB_Cmax; ++bp)
+                {
+                  const double fab =
+                      fa * pABC1[static_cast<size_t>(b) * rhoAB_Cmax + bp];
+                  if (fab == 0.0) continue;
+                  for (int cp = 0; cp < rhoBCmax; ++cp)
+                  {
+                    const double fabc =
+                        fab * pBC[static_cast<size_t>(c) * rhoBCmax + cp];
+                    if (fabc == 0.0) continue;
+                    for (int dp = 0; dp < rhoA_BCmax; ++dp)
+                      val += fabc * ur(cp, dp, ap, bp) *
+                             pABC2[static_cast<size_t>(d) * rhoA_BCmax + dp];
+                  }
+                }
+              }
+              out(a, b, c, d) = (std::fabs(val) < 1e-14) ? 0.0 : val;
+            }
+      return std::move(out.data());
+    };
+
+#ifdef U3LIB_ENABLE_U3U6_CACHE
+    const key_type key_orig = make_key(u3A, u3B, u3ABC, u3C, u3AB, u3BC);
+    value_type res;
+    auto prod_orig = [&compute_via_rev](key_type) { return compute_via_rev(); };
+    auto acc_orig = [&res](const auto& element) { res = element.second; };
+    cache_.visit(key_orig, prod_orig, acc_orig);
+    return res;
+#else
+    return compute_via_rev();
+#endif
   }
 
 } // namespace u3
