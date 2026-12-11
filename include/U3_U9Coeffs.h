@@ -1,9 +1,11 @@
 #ifndef U3LIB_U3_U9COEFFS_H
 #define U3LIB_U3_U9COEFFS_H 
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <map>
 #include <span>
@@ -26,6 +28,302 @@
 
 namespace u3
 {
+  namespace detail
+  {
+    // Two-GEMM dynamic-order contractor for U(3) 9-irrep recoupling:
+    //   U(d,e,c,a,b,f) += sum_{x,y,z} Z6(a,y,d,x) * U6_1(x,z,e,f) * U6_2(y,z,b,c)
+    // where (a,b,c,d,e,f) = (rAB, rCD, rAB_CD, rAC, rBD, rAC_BD) and
+    // (x,y,z) = (rAC_B, rAB_C, rABC_D).
+    //
+    // For each intermediate irrep, picks whichever pairwise order (contract x,
+    // y, or z first) minimizes the 2-GEMM flop count, dropping the largest of
+    // (x,y,z) from the 6-outer-index GEMM. Accumulates directly into native
+    // GEMM output layouts (lazily allocated) and permutes into U once at the end.
+    class U9Contractor
+    {
+      using RowMatXd =
+          Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+      using RowMatMap = Eigen::Map<RowMatXd>;
+      using ConstRowMatMap = Eigen::Map<const RowMatXd>;
+
+      size_t a_, b_, c_, d_, e_, f_;
+      size_t out_size_;
+
+      std::vector<double> accA_; // (b*c) x (d*a*e*f)
+      std::vector<double> accB_; // (e*f) x (a*d*b*c)
+      std::vector<double> accC_; // (a*d) x (e*f*b*c)
+
+      // Reusable scratch buffers (monotonically growing capacity across i).
+      std::vector<double> buf1_, buf2_, buf3_, buf4_;
+
+    public:
+      U9Contractor(int a, int b, int c, int d, int e, int f)
+          : a_(static_cast<size_t>(a)),
+            b_(static_cast<size_t>(b)),
+            c_(static_cast<size_t>(c)),
+            d_(static_cast<size_t>(d)),
+            e_(static_cast<size_t>(e)),
+            f_(static_cast<size_t>(f)),
+            out_size_(a_ * b_ * c_ * d_ * e_ * f_)
+      {}
+
+      void accumulate(const double* z6, const double* u1, const double* u2,
+                      int xi, int yi, int zi)
+      {
+        const size_t x = static_cast<size_t>(xi);
+        const size_t y = static_cast<size_t>(yi);
+        const size_t z = static_cast<size_t>(zi);
+
+        // Scalar fast path (most frequent case for multiplicity-1 channels).
+        if (out_size_ == 1 && x == 1 && y == 1 && z == 1)
+        {
+          if (accA_.empty()) accA_.assign(1, 0.0);
+          accA_[0] += z6[0] * u1[0] * u2[0];
+          return;
+        }
+
+        const size_t ad = a_ * d_;
+        const size_t bc = b_ * c_;
+        const size_t ef = e_ * f_;
+        const size_t xyz = x * y * z;
+
+        // Exact 2-GEMM multiply-add counts for the three contraction orders.
+        const size_t costA = (ad * ef) * xyz + out_size_ * (y * z);
+        const size_t costB = (ad * bc) * xyz + out_size_ * (x * z);
+        const size_t costC = (bc * ef) * xyz + out_size_ * (x * y);
+
+        if (costA <= costB && costA <= costC)
+        {
+          // Order A: contract x first (zero-copy Z6 * U6_1), then (y,z) with U6_2.
+          // T1(a, y, d, z, e, f) = Z6[(a*y*d), x] * U6_1[x, (z*e*f)]
+          const size_t t1_rows = a_ * y * d_;
+          const size_t t1_cols = z * ef;
+          buf1_.resize(t1_rows * t1_cols);
+          RowMatMap T1(buf1_.data(), t1_rows, t1_cols);
+          T1.noalias() = ConstRowMatMap(z6, t1_rows, x) *
+                         ConstRowMatMap(u1, x, t1_cols);
+
+          // Permute T1(a, y, d, z, e, f) -> T1p(y, z, d, a, e, f), contiguous in (e,f).
+          const size_t yz = y * z;
+          const size_t daef = d_ * a_ * ef;
+          buf2_.resize(yz * daef);
+          for (size_t ia = 0; ia < a_; ++ia)
+            for (size_t iy = 0; iy < y; ++iy)
+              for (size_t id = 0; id < d_; ++id)
+              {
+                const double* src_base =
+                    buf1_.data() + ((ia * y + iy) * d_ + id) * t1_cols;
+                const size_t dst_da = (id * a_ + ia) * ef;
+                for (size_t iz = 0; iz < z; ++iz)
+                {
+                  std::memcpy(buf2_.data() + (iy * z + iz) * daef + dst_da,
+                              src_base + iz * ef, ef * sizeof(double));
+                }
+              }
+
+          // accA[(b*c), (d*a*e*f)] += U6_2[(y*z), (b*c)]^T * T1p[(y*z), (d*a*e*f)]
+          if (accA_.empty()) accA_.assign(out_size_, 0.0);
+          RowMatMap outA(accA_.data(), bc, daef);
+          outA.noalias() += ConstRowMatMap(u2, yz, bc).transpose() *
+                            ConstRowMatMap(buf2_.data(), yz, daef);
+        }
+        else if (costB <= costC)
+        {
+          // Order B: contract y first (Z6p * U6_2), then (x,z) with U6_1.
+          // Permute Z6(a, y, d, x) -> Z6p(a, d, x, y).
+          const size_t adx = ad * x;
+          buf3_.resize(adx * y);
+          for (size_t ia = 0; ia < a_; ++ia)
+            for (size_t iy = 0; iy < y; ++iy)
+              for (size_t id = 0; id < d_; ++id)
+              {
+                const double* src = z6 + ((ia * y + iy) * d_ + id) * x;
+                double* dst = buf3_.data() + (ia * d_ + id) * x * y + iy;
+                for (size_t ix = 0; ix < x; ++ix)
+                  dst[ix * y] = src[ix];
+              }
+
+          // T1(a, d, x, z, b, c) = Z6p[(a*d*x), y] * U6_2[y, (z*b*c)]
+          const size_t t1_cols = z * bc;
+          buf1_.resize(adx * t1_cols);
+          RowMatMap T1(buf1_.data(), adx, t1_cols);
+          T1.noalias() = ConstRowMatMap(buf3_.data(), adx, y) *
+                         ConstRowMatMap(u2, y, t1_cols);
+
+          // Permute T1(a, d, x, z, b, c) -> T1p(x, z, a, d, b, c), contiguous in (b,c).
+          const size_t xz = x * z;
+          const size_t adbc = ad * bc;
+          buf2_.resize(xz * adbc);
+          for (size_t iad = 0; iad < ad; ++iad)
+            for (size_t ix = 0; ix < x; ++ix)
+            {
+              const double* src_base =
+                  buf1_.data() + (iad * x + ix) * t1_cols;
+              const size_t dst_ad = iad * bc;
+              for (size_t iz = 0; iz < z; ++iz)
+              {
+                std::memcpy(buf2_.data() + (ix * z + iz) * adbc + dst_ad,
+                            src_base + iz * bc, bc * sizeof(double));
+              }
+            }
+
+          // accB[(e*f), (a*d*b*c)] += U6_1[(x*z), (e*f)]^T * T1p[(x*z), (a*d*b*c)]
+          if (accB_.empty()) accB_.assign(out_size_, 0.0);
+          RowMatMap outB(accB_.data(), ef, adbc);
+          outB.noalias() += ConstRowMatMap(u1, xz, ef).transpose() *
+                            ConstRowMatMap(buf2_.data(), xz, adbc);
+        }
+        else
+        {
+          // Order C: contract z first (U1p * U2p), then (x,y) with Z6p.
+          // Permute U6_1(x, z, e, f) -> U1p(x, e, f, z).
+          const size_t xef = x * ef;
+          buf3_.resize(xef * z);
+          for (size_t ix = 0; ix < x; ++ix)
+            for (size_t iz = 0; iz < z; ++iz)
+            {
+              const double* src = u1 + (ix * z + iz) * ef;
+              double* dst = buf3_.data() + ix * ef * z + iz;
+              for (size_t ief = 0; ief < ef; ++ief)
+                dst[ief * z] = src[ief];
+            }
+
+          // Permute U6_2(y, z, b, c) -> U2p(z, y, b, c), contiguous in (b,c).
+          const size_t ybc = y * bc;
+          buf4_.resize(z * ybc);
+          for (size_t iy = 0; iy < y; ++iy)
+            for (size_t iz = 0; iz < z; ++iz)
+            {
+              std::memcpy(buf4_.data() + (iz * y + iy) * bc,
+                          u2 + (iy * z + iz) * bc, bc * sizeof(double));
+            }
+
+          // T1(x, e, f, y, b, c) = U1p[(x*e*f), z] * U2p[z, (y*b*c)]
+          buf1_.resize(xef * ybc);
+          RowMatMap T1(buf1_.data(), xef, ybc);
+          T1.noalias() = ConstRowMatMap(buf3_.data(), xef, z) *
+                         ConstRowMatMap(buf4_.data(), z, ybc);
+
+          // Permute T1(x, e, f, y, b, c) -> T1p(x, y, e, f, b, c), contiguous in (b,c).
+          const size_t xy = x * y;
+          const size_t efbc = ef * bc;
+          buf2_.resize(xy * efbc);
+          for (size_t ix = 0; ix < x; ++ix)
+            for (size_t ief = 0; ief < ef; ++ief)
+            {
+              const double* src_base =
+                  buf1_.data() + (ix * ef + ief) * ybc;
+              const size_t dst_ef = ief * bc;
+              for (size_t iy = 0; iy < y; ++iy)
+              {
+                std::memcpy(buf2_.data() + (ix * y + iy) * efbc + dst_ef,
+                            src_base + iy * bc, bc * sizeof(double));
+              }
+            }
+
+          // Permute Z6(a, y, d, x) -> Z6p(a, d, x, y).
+          buf3_.resize(ad * xy);
+          for (size_t ia = 0; ia < a_; ++ia)
+            for (size_t iy = 0; iy < y; ++iy)
+              for (size_t id = 0; id < d_; ++id)
+              {
+                const double* src = z6 + ((ia * y + iy) * d_ + id) * x;
+                double* dst = buf3_.data() + (ia * d_ + id) * xy + iy;
+                for (size_t ix = 0; ix < x; ++ix)
+                  dst[ix * y] = src[ix];
+              }
+
+          // accC[(a*d), (e*f*b*c)] += Z6p[(a*d), (x*y)] * T1p[(x*y), (e*f*b*c)]
+          if (accC_.empty()) accC_.assign(out_size_, 0.0);
+          RowMatMap outC(accC_.data(), ad, efbc);
+          outC.noalias() += ConstRowMatMap(buf3_.data(), ad, xy) *
+                            ConstRowMatMap(buf2_.data(), xy, efbc);
+        }
+      }
+
+      // Scatter accumulated native-layout buffers into U(d, e, c, a, b, f).
+      template <typename U9Array>
+      void finalize(U9Array& U) const
+      {
+        const size_t bc = b_ * c_;
+        const size_t ef = e_ * f_;
+
+        if (!accA_.empty())
+        {
+          // accA layout: (b, c, d, a, e, f) -> U layout: (d, e, c, a, b, f)
+          const size_t daef = d_ * a_ * ef;
+          for (size_t ib = 0; ib < b_; ++ib)
+            for (size_t ic = 0; ic < c_; ++ic)
+            {
+              const double* blk = accA_.data() + (ib * c_ + ic) * daef;
+              for (size_t id = 0; id < d_; ++id)
+                for (size_t ia = 0; ia < a_; ++ia)
+                {
+                  const double* src = blk + (id * a_ + ia) * ef;
+                  for (size_t ie = 0; ie < e_; ++ie)
+                  {
+                    const size_t u_base =
+                        ((((id * e_ + ie) * c_ + ic) * a_ + ia) * b_ + ib) * f_;
+                    for (size_t iff = 0; iff < f_; ++iff)
+                      U[u_base + iff] += src[ie * f_ + iff];
+                  }
+                }
+            }
+        }
+
+        if (!accB_.empty())
+        {
+          // accB layout: (e, f, a, d, b, c) -> U layout: (d, e, c, a, b, f)
+          const size_t adbc = a_ * d_ * bc;
+          for (size_t ie = 0; ie < e_; ++ie)
+            for (size_t iff = 0; iff < f_; ++iff)
+            {
+              const double* blk = accB_.data() + (ie * f_ + iff) * adbc;
+              for (size_t ia = 0; ia < a_; ++ia)
+                for (size_t id = 0; id < d_; ++id)
+                {
+                  const double* src = blk + (ia * d_ + id) * bc;
+                  for (size_t ib = 0; ib < b_; ++ib)
+                    for (size_t ic = 0; ic < c_; ++ic)
+                    {
+                      const size_t u_idx =
+                          ((((id * e_ + ie) * c_ + ic) * a_ + ia) * b_ + ib) *
+                              f_ +
+                          iff;
+                      U[u_idx] += src[ib * c_ + ic];
+                    }
+                }
+            }
+        }
+
+        if (!accC_.empty())
+        {
+          // accC layout: (a, d, e, f, b, c) -> U layout: (d, e, c, a, b, f)
+          const size_t efbc = ef * bc;
+          for (size_t ia = 0; ia < a_; ++ia)
+            for (size_t id = 0; id < d_; ++id)
+            {
+              const double* blk = accC_.data() + (ia * d_ + id) * efbc;
+              for (size_t ie = 0; ie < e_; ++ie)
+                for (size_t iff = 0; iff < f_; ++iff)
+                {
+                  const double* src = blk + (ie * f_ + iff) * bc;
+                  for (size_t ib = 0; ib < b_; ++ib)
+                    for (size_t ic = 0; ic < c_; ++ic)
+                    {
+                      const size_t u_idx =
+                          ((((id * e_ + ie) * c_ + ic) * a_ + ia) * b_ + ib) *
+                              f_ +
+                          iff;
+                      U[u_idx] += src[ib * c_ + ic];
+                    }
+                }
+            }
+        }
+      }
+    };
+  } // namespace detail
+
   // input by users: u3a, u3b, u3c, u3d, u3ab, u3cd, u3ac, u3bd, u3abcd
   // all normalized
   inline auto
@@ -58,6 +356,9 @@ namespace u3
 */
     U3U9<coeffs_t> U(rhoACmax, rhoBDmax, rhoAB_CDmax, 
                      rhoABmax, rhoCDmax, rhoAC_BDmax);
+
+    detail::U9Contractor contractor(rhoABmax, rhoCDmax, rhoAB_CDmax,
+                                    rhoACmax, rhoBDmax, rhoAC_BDmax);
 
     // couple u3AB and u3C
     auto [u3AB_C, rhomaxsAB_C] = u3::decomposition(u3AB, u3C);
@@ -102,45 +403,13 @@ namespace u3
                  gArrAB, rhoABmax, rhomaxsAB_C[i], u3AC, gArrAC, rhoACmax,
                  rhomaxAC_B);
 #endif
-      
-      for (int rAC = 0; rAC < rhoACmax; rAC++)
-        for (int rBD = 0; rBD < rhoBDmax; rBD++)
-          for (int rAB_CD = 0; rAB_CD < rhoAB_CDmax; rAB_CD++)
-            for (int rAB = 0; rAB < rhoABmax; rAB++)
-              for (int rCD = 0; rCD < rhoCDmax; rCD++)
-                for (int rAC_BD = 0; rAC_BD < rhoAC_BDmax; rAC_BD++)
-                {
-                  // destination is fixed across the three summation loops:
-                  // resolve the 6-dim flatten once (accumulation order and
-                  // multiplication association unchanged -> bit-identical)
-                  double& dest = U(rAC, rBD, rAB_CD, rAB, rCD, rAC_BD);
 
-                  for (int rAC_B = 0; rAC_B < rhomaxAC_B; rAC_B++)
-                    for (int rAB_C = 0; rAB_C < rhomaxsAB_C[i]; rAB_C++)
-                    {
-#if defined(U3LIB_ENABLE_U3U6_CACHE) && defined(U3LIB_ENABLE_U3Z6_CACHE)
-                      // Z6 does not depend on rABC_D
-                      const double z6 = Z6(rAB, rAB_C, rAC, rAC_B);
-
-                      for (int rABC_D = 0; rABC_D < rhoABC_Dmax; rABC_D++)
-                        dest += U6_1(rAC_B, rABC_D, rBD, rAC_BD)
-                              * z6
-                              * U6_2(rAB_C, rABC_D, rCD, rAB_CD);
-#else
-                      const double z6 =
-                          Z6[((rAB * rhomaxsAB_C[i] + rAB_C) * rhoACmax +
-                              rAC) * rhomaxAC_B + rAC_B];
-
-                      for (int rABC_D = 0; rABC_D < rhoABC_Dmax; rABC_D++)
-                        dest += U6_1[((rAC_B * rhoABC_Dmax + rABC_D) * rhoBDmax +
-                                      rBD) * rhoAC_BDmax + rAC_BD]
-                              * z6
-                              * U6_2[((rAB_C * rhoABC_Dmax + rABC_D) * rhoCDmax +
-                                      rCD) * rhoAB_CDmax + rAB_CD];
-#endif
-                    }
-                }
+      contractor.accumulate(Z6.data().data(), U6_1.data().data(),
+                            U6_2.data().data(), rhomaxAC_B, rhomaxsAB_C[i],
+                            rhoABC_Dmax);
     }
+
+    contractor.finalize(U);
 
     for (int i = 0; i < U.size(); i++)
       if (std::fabs(U[i]) < 1e-14) U[i] = 0.0;
@@ -233,6 +502,15 @@ namespace u3
       int rhoABmax, int rhoCDmax, int rhoAB_CDmax, 
       int rhoACmax, int rhoBDmax, int rhoAC_BDmax)
     {
+#if defined(U3LIB_ENABLE_U3U6_CACHE) && defined(U3LIB_ENABLE_U3Z6_CACHE)
+      // When U6/Z6 caches are enabled, U9 fetches cached U6/Z6 tables directly
+      // and never reads the Gelfand bases.
+      static const std::vector<u3::gelfand> empty_g;
+      return U9(u3A, empty_g, u3B, empty_g, u3C, empty_g, u3D, empty_g,
+                u3AB, empty_g, u3CD, empty_g, u3AC, empty_g, u3BD, empty_g,
+                u3ABCD, empty_g, rhoABmax, rhoCDmax, rhoAB_CDmax, rhoACmax,
+                rhoBDmax, rhoAC_BDmax).data();
+#else
       std::vector<u3::gelfand> gArrA = u3::gelfandBasis(u3A),
                                gArrB = u3::gelfandBasis(u3B),
                                gArrC = u3::gelfandBasis(u3C),
@@ -247,6 +525,7 @@ namespace u3
                 u3CD, gArrCD, u3AC, gArrAC, u3BD, gArrBD, u3ABCD, gArrABCD,
                 rhoABmax, rhoCDmax, rhoAB_CDmax, rhoACmax, rhoBDmax,
                 rhoAC_BDmax).data();
+#endif
     }
 
   public:

@@ -6,6 +6,7 @@
 #include <iostream>
 #include <map>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -26,6 +27,197 @@
 
 namespace u3
 {
+  namespace detail
+  {
+    // Reusable scratch buffers for contract_u3so3_tucker (zero per-call heap
+    // allocations across the triple loop in WigU3SO3 and across calls to
+    // WigU3SO3_db::compute).
+    struct U3SO3TuckerWorkspace
+    {
+      using RowMatXd =
+          Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+      RowMatXd transA_rm, transB_rm, transC_rm;
+      std::vector<size_t> bucket_offsets;
+      std::vector<size_t> bucket_cursor;
+      std::vector<size_t> bucket_indices;
+      std::vector<double> ta_act, mb_act, tb_act, mc_act;
+      Eigen::RowVectorXd wigU3U2U1;
+    };
+
+    // 3-mode Tucker GEMM contraction for U(3) -> SO(3) Wigner coefficients:
+    //   coeffs(k1, k2, k3, r) =
+    //     sum_{iA,iB,iC} T_A'(iA,k1) * T_B(iB,k2) * T_C(iC,k3)
+    //                    * cgc(jj1,jj2,jj3,mm1,mm2,mm3) * canoCoeffs(gA,gB,gC; r)
+    //
+    // Indices in canoC are bucketed in a flat CSR array by mm3 = MLambdax2 so
+    // only weight-conserving triples (mm1 + mm2 == mm3) are visited.
+    // Contraction proceeds mode by mode:
+    //   1. iC -> k3 (per (iA, iB), outer-product accumulation)
+    //   2. iB -> k2 (per iA, dense GEMM TB_act^T * MC_act)
+    //   3. iA -> k1 (once, dense GEMM TA_act^T * MB_act straight into coeffs)
+    inline void contract_u3so3_tucker(
+        int rhomax,
+        const std::vector<u3::gelfand>& gArrA, const std::vector<int>& canoA,
+        const Eigen::MatrixXd& transA,
+        const std::vector<u3::gelfand>& gArrB, const std::vector<int>& canoB,
+        const Eigen::MatrixXd& transB,
+        const std::vector<u3::gelfand>& gArrC, const std::vector<int>& canoC,
+        const Eigen::MatrixXd& transC,
+        const WigU3U2_coeffs& canoCoeffs,
+        U3SO3<coeffs_t>& coeffs,
+        U3SO3TuckerWorkspace& ws,
+        int n33A = 0, int n33B = 0, int n33C = 0,
+        bool flip_mA = false, int phase_lam_plus_LA = 0)
+    {
+      using RowMatXd = U3SO3TuckerWorkspace::RowMatXd;
+      using RowMatMap = Eigen::Map<RowMatXd>;
+      using ConstRowMatMap = Eigen::Map<const RowMatXd>;
+
+      const size_t KA = static_cast<size_t>(transA.cols());
+      const size_t KB = static_cast<size_t>(transB.cols());
+      const size_t KC = static_cast<size_t>(transC.cols());
+      const size_t R  = static_cast<size_t>(rhomax);
+      if (KA == 0 || KB == 0 || KC == 0 || R == 0 ||
+          canoA.empty() || canoB.empty() || canoC.empty())
+        return;
+
+      auto& cgcs = utils::cgcs();
+
+      ws.transA_rm = transA;
+      ws.transB_rm = transB;
+      ws.transC_rm = transC;
+
+      // Flat CSR bucketing of canoC indices by mm3 = MLambdax2 (no nested vectors).
+      int min_mm3 = gArrC[canoC[0]].MLambdax2();
+      int max_mm3 = min_mm3;
+      for (size_t iC = 1; iC < canoC.size(); ++iC)
+      {
+        const int mm3 = gArrC[canoC[iC]].MLambdax2();
+        if (mm3 < min_mm3) min_mm3 = mm3;
+        if (mm3 > max_mm3) max_mm3 = mm3;
+      }
+      const size_t n_buckets = static_cast<size_t>(max_mm3 - min_mm3 + 1);
+      ws.bucket_offsets.assign(n_buckets + 1, 0);
+      for (size_t iC = 0; iC < canoC.size(); ++iC)
+      {
+        const size_t b =
+            static_cast<size_t>(gArrC[canoC[iC]].MLambdax2() - min_mm3);
+        ++ws.bucket_offsets[b + 1];
+      }
+      for (size_t b = 0; b < n_buckets; ++b)
+        ws.bucket_offsets[b + 1] += ws.bucket_offsets[b];
+      ws.bucket_cursor.assign(ws.bucket_offsets.begin(),
+                              ws.bucket_offsets.begin() + n_buckets);
+      ws.bucket_indices.resize(canoC.size());
+      for (size_t iC = 0; iC < canoC.size(); ++iC)
+      {
+        const size_t b =
+            static_cast<size_t>(gArrC[canoC[iC]].MLambdax2() - min_mm3);
+        ws.bucket_indices[ws.bucket_cursor[b]++] = iC;
+      }
+
+      const size_t kc_r    = KC * R;
+      const size_t kb_kc_r = KB * kc_r;
+
+      ws.ta_act.clear();
+      ws.mb_act.clear();
+      ws.wigU3U2U1.resize(static_cast<Eigen::Index>(R));
+      size_t nA_act = 0;
+
+      for (size_t iA = 0; iA < canoA.size(); ++iA)
+      {
+        const auto& gA = gArrA[canoA[iA]];
+        const int jj1 = gA.Lambdax2();
+        const int mm1 = flip_mA ? -gA.MLambdax2() : gA.MLambdax2();
+        const int n12A = gA.n12() - n33A;
+        const int n22A = gA.n22() - n33A;
+
+        ws.tb_act.clear();
+        ws.mc_act.clear();
+        size_t nB_act = 0;
+
+        for (size_t iB = 0; iB < canoB.size(); ++iB)
+        {
+          const auto& gB = gArrB[canoB[iB]];
+          const int jj2 = gB.Lambdax2();
+          const int mm2 = gB.MLambdax2();
+          const int mm3 = mm1 + mm2;
+          if (mm3 < min_mm3 || mm3 > max_mm3) continue;
+
+          const size_t b = static_cast<size_t>(mm3 - min_mm3);
+          const size_t b_beg = ws.bucket_offsets[b];
+          const size_t b_end = ws.bucket_offsets[b + 1];
+          if (b_beg == b_end) continue;
+
+          const int n12B = gB.n12() - n33B;
+          const int n22B = gB.n22() - n33B;
+          const int jj_min = std::abs(jj1 - jj2);
+          const int jj_max = jj1 + jj2;
+
+          bool any_c = false;
+          for (size_t bi = b_beg; bi < b_end; ++bi)
+          {
+            const size_t iC = ws.bucket_indices[bi];
+            const auto& gC = gArrC[canoC[iC]];
+            const int jj3 = gC.Lambdax2();
+            if (jj3 < jj_min || jj3 > jj_max) continue;
+
+            const auto acc = canoCoeffs.find_row(
+                n12A, n22A, n12B, n22B, gC.n12() - n33C, gC.n22() - n33C);
+            if (!acc.allowed) continue;
+
+            const double cgc = cgcs.get({jj1, jj2, jj3, mm1, mm2, mm3});
+            if (cgc == 0.0) continue;
+
+            if (!any_c)
+            {
+              const size_t old_b = ws.tb_act.size();
+              ws.tb_act.resize(old_b + KB);
+              std::copy_n(ws.transB_rm.row(static_cast<Eigen::Index>(iB)).data(),
+                          KB, ws.tb_act.data() + old_b);
+              ws.mc_act.resize((nB_act + 1) * kc_r, 0.0);
+              ++nB_act;
+              any_c = true;
+            }
+
+            ws.wigU3U2U1 = canoCoeffs.get_row(acc) * cgc;
+            RowMatMap(ws.mc_act.data() + (nB_act - 1) * kc_r, KC, R).noalias() +=
+                ws.transC_rm.row(static_cast<Eigen::Index>(iC)).transpose() *
+                ws.wigU3U2U1;
+          }
+        }
+
+        if (nB_act > 0)
+        {
+          // Mode 2: contract iB -> k2 via one GEMM into row nA_act of mb_act.
+          const double phase =
+              (flip_mA && ((phase_lam_plus_LA + gA.n22()) % 2 != 0)) ? -1.0
+                                                                     : 1.0;
+          const size_t old_a = ws.ta_act.size();
+          ws.ta_act.resize(old_a + KA);
+          const double* a_src =
+              ws.transA_rm.row(static_cast<Eigen::Index>(iA)).data();
+          for (size_t k1 = 0; k1 < KA; ++k1)
+            ws.ta_act[old_a + k1] = phase * a_src[k1];
+
+          ws.mb_act.resize((nA_act + 1) * kb_kc_r);
+          RowMatMap(ws.mb_act.data() + nA_act * kb_kc_r, KB, kc_r).noalias() =
+              ConstRowMatMap(ws.tb_act.data(), nB_act, KB).transpose() *
+              ConstRowMatMap(ws.mc_act.data(), nB_act, kc_r);
+          ++nA_act;
+        }
+      }
+
+      if (nA_act > 0)
+      {
+        // Mode 3: contract iA -> k1 via one GEMM directly into coeffs(k1,k2,k3,r).
+        RowMatMap(&coeffs[0], KA, kb_kc_r).noalias() =
+            ConstRowMatMap(ws.ta_act.data(), nA_act, KA).transpose() *
+            ConstRowMatMap(ws.mb_act.data(), nA_act, kb_kc_r);
+      }
+    }
+  } // namespace detail
+
   // Generate Wigner U3->SO(3) coefficients for multiple values of l1, l2, l3
   inline auto
   WigU3SO3(int rhomax, 
@@ -47,9 +239,6 @@ namespace u3
         wigU3U2db.get_coeffs(pArrA[0].irr(), pArrB[0].irr(), pArrC[0].irr());
     assert(canoCoeffsTable);
 
-    // scratch row scaled by the U(1) CGC (rhomax is constant here)
-    Eigen::RowVectorXd wigU3U2U1(rhomax);
-
     // find transformation for physical states belong to the 3rd irrep
     std::vector<std::vector<int>> canoBasisC(pArrC.size());
     std::vector<Eigen::MatrixXd> transformationC(pArrC.size());
@@ -60,6 +249,7 @@ namespace u3
     // arrays to store the results
     std::vector<U3SO3<coeffs_t>> coeffs;
     std::vector<std::tuple<int, int, int>> tArr;
+    detail::U3SO3TuckerWorkspace tucker_ws;
 
 #ifdef ADD_SU3LIB_PHASE_U3SO3
     // find transformation for physical states belong to the 1st irrep
@@ -103,42 +293,10 @@ namespace u3
             double cgc1 =
                 cgcs.get({2 * LA, 2 * LB, 2 * LC, 2 * LA, 2 * mB, 2 * LC});
 
-            for (int iA = 0; iA < canoA.size(); iA++)
-            {
-              const auto& gA = gArrA[canoA[iA]];
+            detail::contract_u3so3_tucker(
+                rhomax, gArrA, canoA, transA, gArrB, canoB, transB,
+                gArrC, canoC, transC, *canoCoeffsTable, coeffs_temp, tucker_ws);
 
-              for (int iB = 0; iB < canoB.size(); iB++)
-              {
-                const auto& gB = gArrB[canoB[iB]];
-
-                for (int iC = 0; iC < canoC.size(); iC++)
-                {
-                  const auto& gC = gArrC[canoC[iC]];
-
-                  auto acc = canoCoeffsTable->find_row(gA.n12(), gA.n22(),
-                                                       gB.n12(), gB.n22(),
-                                                       gC.n12(), gC.n22());
-
-                  int jj1 = gA.Lambdax2(), mm1 = gA.MLambdax2(),
-                      jj2 = gB.Lambdax2(), mm2 = gB.MLambdax2(),
-                      jj3 = gC.Lambdax2(), mm3 = gC.MLambdax2();
-
-                  if (!acc.allowed || ((mm1 + mm2) != mm3))
-                    continue;
-
-                  wigU3U2U1 = canoCoeffsTable->get_row(acc) *
-                              cgcs.get({jj1, jj2, jj3, mm1, mm2, mm3});
-
-                  for (int r = 0; r < rhomax; r++)
-                    for (int k1 = 0; k1 < KA; k1++)
-                      for (int k2 = 0; k2 < KB; k2++)
-                        for (int k3 = 0; k3 < KC; k3++)
-                          coeffs_temp(k1, k2, k3, r) +=
-                                       transA(iA, k1) * transB(iB, k2) *
-                                       transC(iC, k3) * wigU3U2U1(r);
-                }
-              }
-            }
             coeffs_temp /= cgc1;
             coeffs.push_back(coeffs_temp);
           }
@@ -201,60 +359,13 @@ namespace u3
             double cgc1 =
                 cgcs.get({2 * LA, 2 * LB, 2 * LC, 2 * mA, 2 * LB, 2 * LC});
 
-            for (int iA = 0; iA < canoBasisA[LA - mA_abs].size(); iA++)
-            {
-              for (int iB = 0; iB < canoBasisB[j].size(); iB++)
-              {
-                for (int iC = 0; iC < canoBasisC[k].size(); iC++)
-                {
-                  int n12A = gArrA[canoBasisA[LA - mA_abs][iA]].n12(),
-                      n22A = gArrA[canoBasisA[LA - mA_abs][iA]].n22(),
-                      n12B = gArrB[canoBasisB[j][iB]].n12(),
-                      n22B = gArrB[canoBasisB[j][iB]].n22(),
-                      n12C = gArrC[canoBasisC[k][iC]].n12(),
-                      n22C = gArrC[canoBasisC[k][iC]].n22();
+            detail::contract_u3so3_tucker(
+                rhomax, gArrA, canoBasisA[LA - mA_abs],
+                transformationA[LA - mA_abs], gArrB, canoBasisB[j],
+                transformationB[j], gArrC, canoBasisC[k], transformationC[k],
+                *canoCoeffsTable, coeffs_temp, tucker_ws, pArrA[0].n33(),
+                pArrB[0].n33(), pArrC[0].n33(), (mA < 0), pArrA[i].lam() + LA);
 
-                  // find_row expects normalized labels (n33 subtracted)
-                  auto acc = canoCoeffsTable->find_row(
-                      n12A - pArrA[0].n33(), n22A - pArrA[0].n33(),
-                      n12B - pArrB[0].n33(), n22B - pArrB[0].n33(),
-                      n12C - pArrC[0].n33(), n22C - pArrC[0].n33());
-
-                  int jj1 = gArrA[canoBasisA[LA - mA_abs][iA]].Lambdax2(),
-                      mm1 = gArrA[canoBasisA[LA - mA_abs][iA]].MLambdax2(),
-                      jj2 = gArrB[canoBasisB[j][iB]].Lambdax2(),
-                      mm2 = gArrB[canoBasisB[j][iB]].MLambdax2(),
-                      jj3 = gArrC[canoBasisC[k][iC]].Lambdax2(),
-                      mm3 = gArrC[canoBasisC[k][iC]].MLambdax2();
-                  if (mA < 0) mm1 *= -1;
-
-                  if (!acc.allowed || ((mm1 + mm2) != mm3)) continue;
-
-                  wigU3U2U1 = canoCoeffsTable->get_row(acc) *
-                              cgcs.get({jj1, jj2, jj3, mm1, mm2, mm3});
-
-                  int phase =
-                      ((pArrA[i].lam() + LA +
-                        gArrA[canoBasisA[LA - mA_abs][iA]].n22()) %
-                           2 == 0) ? 1 : -1;
-
-                  for (int r = 0; r < rhomax; r++)
-                    for (int k1 = 0; k1 < KA; k1++)
-                      for (int k2 = 0; k2 < KB; k2++)
-                        for (int k3 = 0; k3 < KC; k3++)
-                          if (mA >= 0)
-                            coeffs_temp(k1, k2, k3, r) +=
-                                transformationA[LA - mA_abs](iA, k1) *
-                                transformationB[j](iB, k2) *
-                                transformationC[k](iC, k3) * wigU3U2U1(r);
-                          else
-                            coeffs_temp(k1, k2, k3, r) += phase *
-                                transformationA[LA - mA_abs](iA, k1) *
-                                transformationB[j](iB, k2) *
-                                transformationC[k](iC, k3) * wigU3U2U1(r);
-                }
-              }
-            }
             coeffs_temp /= cgc1;
             coeffs.push_back(coeffs_temp);
           }
@@ -362,11 +473,6 @@ namespace u3
 
       U3SO3<coeffs_t> coeffs(KA, KB, KC, rhomax);
 
-      // scratch row scaled by the U(1) CGC; preallocated once (same rhomax
-      // for every row), preserving the exact multiplication order of the
-      // previous per-iteration `canoCoeffs * cgc` temporary
-      Eigen::RowVectorXd wigU3U2U1(rhomax);
-
 #ifdef ADD_SU3LIB_PHASE_U3SO3
       // find transformation for the 1st state
       auto [canoA, transA] = u3::phys_to_cano(pA, LA, gArrA);
@@ -387,50 +493,10 @@ namespace u3
       double cgc1 = cgcs.get({2 * LA, 2 * LB, 2 * LC, 2 * mA, 2 * LB, 2 * LC});
 #endif
 
-      for (int iA = 0; iA < canoA.size(); iA++)
-      {
-        const auto& gA = gArrA[canoA[iA]];
-
-        for (int iB = 0; iB < canoB.size(); iB++)
-        {
-          const auto& gB = gArrB[canoB[iB]];
-
-          for (int iC = 0; iC < canoC.size(); iC++)
-          {
-            const auto& gC = gArrC[canoC[iC]];
-
-            int jj1 = gA.Lambdax2(), mm1 = gA.MLambdax2(),
-                jj2 = gB.Lambdax2(), mm2 = gB.MLambdax2(),
-                jj3 = gC.Lambdax2(), mm3 = gC.MLambdax2();
-
-            auto cgc = cgcs.get({jj1, jj2, jj3, mm1, mm2, mm3});
-            if (std::fabs(cgc) == 0.0) continue;
-
-            auto acc = canoCoeffs->find_row(gA.n12(), gA.n22(),
-                                            gB.n12(), gB.n22(),
-                                            gC.n12(), gC.n22());
-            if (!acc.allowed) continue;
-
-            wigU3U2U1 = canoCoeffs->get_row(acc) * cgc;
-
-            for (int k1 = 0; k1 < KA; k1++)
-            {
-              double a = transA(iA, k1);
-              for (int k2 = 0; k2 < KB; k2++)
-              {
-                double ab = a * transB(iB, k2);
-                for (int k3 = 0; k3 < KC; k3++)
-                {
-                  double abc = ab * transC(iC, k3);
-
-                  for (int r = 0; r < rhomax; r++)
-                    coeffs(k1, k2, k3, r) += abc * wigU3U2U1(r);
-                }
-              }
-            }
-          }
-        }
-      }
+      thread_local detail::U3SO3TuckerWorkspace tucker_ws;
+      detail::contract_u3so3_tucker(
+          rhomax, gArrA, canoA, transA, gArrB, canoB, transB,
+          gArrC, canoC, transC, *canoCoeffs, coeffs, tucker_ws);
 
       for (size_t i = 0; i < coeffs.size(); i++)
       {

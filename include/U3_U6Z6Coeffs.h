@@ -94,8 +94,17 @@ namespace u3
     assert(cA_BC && cAB && cAB_C && cBC);   // rhomaxes > 0 per preconditions
 
     Eigen::MatrixXd A(rhoA_BCmax, rhoA_BCmax);
-    Eigen::MatrixXd B(rhoA_BCmax, rhoABmax * rhoAB_Cmax * rhoBCmax);
+    const size_t n_cols = static_cast<size_t>(rhoABmax) *
+                          static_cast<size_t>(rhoAB_Cmax) *
+                          static_cast<size_t>(rhoBCmax);
+    const size_t bc_cols =
+        static_cast<size_t>(rhoAB_Cmax) * static_cast<size_t>(rhoBCmax);
+    Eigen::MatrixXd B(rhoA_BCmax, static_cast<Eigen::Index>(n_cols));
     B.setZero();
+
+    using RowMatXd =
+        Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+    std::vector<double> ab_buf, mc_buf, b_row_buf(n_cols);
 
     int r = 0;
     for (int n12A = u3A.n13(); n12A >= u3A.n23(); n12A--)
@@ -109,10 +118,19 @@ namespace u3
         detail::reserve_row(A, B, r);
         A.row(r) = cA_BC->get_row(accA_BC_acc);
 
+        ab_buf.clear();
+        mc_buf.clear();
+        size_t n_ab = 0;
+
+        const int llA = n12A - n22A;
+        const int ll = u3ABC.n13() - u3ABC.n23();
+        const int llBC = u3BC.n13() - u3BC.n23();
+
         for (int n12B = u3B.n13(); n12B >= u3B.n23(); n12B--)
         {
           for (int n22B = u3B.n23(); n22B >= u3B.n33(); n22B--)
           {
+            const int llB = n12B - n22B;
             for (int n12AB = u3AB.n13(); n12AB >= u3AB.n23(); n12AB--)
             {
               for (int n22AB = u3AB.n23(); n22AB >= u3AB.n33(); n22AB--)
@@ -121,6 +139,11 @@ namespace u3
                     n12A, n22A, n12B, n22B, n12AB, n22AB);
                 if (!accAB_acc.allowed) continue;
                 const auto accAB = cAB->get_row(accAB_acc);
+                const int llAB = n12AB - n22AB;
+
+                // Hoist accAB out of the C loop: accumulate M_C(rAB_C, rBC)
+                // first, then contract across all (B, AB) pairs via one GEMM.
+                bool any_c = false;
 
                 for (int n12C = u3C.n13(); n12C >= u3C.n23(); n12C--)
                 {
@@ -130,30 +153,54 @@ namespace u3
                         n12AB, n22AB, n12C, n22C,
                         u3ABC.n13(), u3ABC.n23());
                     if (!accAB_C_acc.allowed) continue;
-                    const auto accAB_C = cAB_C->get_row(accAB_C_acc);
 
                     auto accBC_acc = cBC->find_row(
                         n12B, n22B, n12C, n22C,
                         u3BC.n13(), u3BC.n23());
                     if (!accBC_acc.allowed) continue;
+
+                    const int llC = n12C - n22C;
+                    const double racah =
+                        racahs.get({llA, llB, ll, llC, llAB, llBC});
+                    if (racah == 0.0) continue;
+
+                    if (!any_c)
+                    {
+                      const size_t old_ab = ab_buf.size();
+                      ab_buf.resize(old_ab + static_cast<size_t>(rhoABmax));
+                      for (int rAB = 0; rAB < rhoABmax; ++rAB)
+                        ab_buf[old_ab + static_cast<size_t>(rAB)] = accAB(rAB);
+                      mc_buf.resize((n_ab + 1) * bc_cols, 0.0);
+                      ++n_ab;
+                      any_c = true;
+                    }
+
+                    const auto accAB_C = cAB_C->get_row(accAB_C_acc);
                     const auto accBC = cBC->get_row(accBC_acc);
-
-                    int llA = n12A - n22A, ll = u3ABC.n13() - u3ABC.n23(), 
-                        llBC = u3BC.n13() - u3BC.n23(), llB = n12B - n22B, 
-                        llAB = n12AB - n22AB, llC = n12C - n22C;
-                    double racah = racahs.get({llA, llB, ll, llC, llAB, llBC});
-
-                    for (int rAB = 0; rAB < rhoABmax; rAB++)
-                      for (int rAB_C = 0; rAB_C < rhoAB_Cmax; rAB_C++)
-                        for (int rBC = 0; rBC < rhoBCmax; rBC++)
-                          B(r, (rAB * rhoAB_Cmax + rAB_C) * rhoBCmax + rBC) 
-                            += racah * accAB(rAB) * accAB_C(rAB_C) * accBC(rBC);
-                        
+                    Eigen::Map<RowMatXd>(mc_buf.data() + (n_ab - 1) * bc_cols,
+                                         rhoAB_Cmax, rhoBCmax)
+                        .noalias() += (racah * accAB_C.transpose()) * accBC;
                   }
                 }
               }
             }
           }
+        }
+
+        if (n_ab > 0)
+        {
+          Eigen::Map<RowMatXd>(b_row_buf.data(), rhoABmax,
+                               static_cast<Eigen::Index>(bc_cols))
+              .noalias() =
+              Eigen::Map<const RowMatXd>(ab_buf.data(),
+                                         static_cast<Eigen::Index>(n_ab),
+                                         rhoABmax)
+                  .transpose() *
+              Eigen::Map<const RowMatXd>(mc_buf.data(),
+                                         static_cast<Eigen::Index>(n_ab),
+                                         static_cast<Eigen::Index>(bc_cols));
+          B.row(r) = Eigen::Map<const Eigen::RowVectorXd>(
+              b_row_buf.data(), static_cast<Eigen::Index>(n_cols));
         }
         r++;
       }
@@ -271,16 +318,11 @@ namespace u3
       const u3::irrep& u3AB, int rhoABmax, int rhoAB_Cmax,
       const u3::irrep& u3BC, int rhoBCmax, int rhoA_BCmax)
     {
-      std::vector<u3::gelfand> gArrA = u3::gelfandBasis(u3A),
-                               gArrB = u3::gelfandBasis(u3B),
-                               gArrC = u3::gelfandBasis(u3C),
-                               gArrAB = u3::gelfandBasis(u3AB),
-                               gArrBC = u3::gelfandBasis(u3BC),
-                               gArrABC = u3::gelfandBasis(u3ABC);
-
-      return U6(u3A,gArrA,u3B,gArrB,u3ABC,gArrABC,u3C,gArrC,
-                u3AB,gArrAB,rhoABmax,rhoAB_Cmax,
-                u3BC,gArrBC,rhoBCmax,rhoA_BCmax).data();
+      // U6 fetches WigU3U2 tables directly and never reads the Gelfand bases.
+      static const std::vector<u3::gelfand> empty_g;
+      return U6(u3A, empty_g, u3B, empty_g, u3ABC, empty_g, u3C, empty_g,
+                u3AB, empty_g, rhoABmax, rhoAB_Cmax,
+                u3BC, empty_g, rhoBCmax, rhoA_BCmax).data();
     }
 
   public:
@@ -468,8 +510,17 @@ namespace u3
     assert(cAC_B && cAB && cAB_C && cAC);   // rhomaxes > 0 per preconditions
 
     Eigen::MatrixXd A(rhoAC_Bmax, rhoAC_Bmax);
-    Eigen::MatrixXd B(rhoAC_Bmax, rhoABmax * rhoAB_Cmax * rhoACmax);
+    const size_t n_cols = static_cast<size_t>(rhoABmax) *
+                          static_cast<size_t>(rhoAB_Cmax) *
+                          static_cast<size_t>(rhoACmax);
+    const size_t ac_cols =
+        static_cast<size_t>(rhoAB_Cmax) * static_cast<size_t>(rhoACmax);
+    Eigen::MatrixXd B(rhoAC_Bmax, static_cast<Eigen::Index>(n_cols));
     B.setZero();
+
+    using RowMatXd =
+        Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+    std::vector<double> ab_buf, mc_buf, b_row_buf(n_cols);
 
     int r = 0;
     for (int n12B = u3B.n13(); n12B >= u3B.n23(); n12B--)
@@ -483,10 +534,19 @@ namespace u3
         detail::reserve_row(A, B, r);
         A.row(r) = cAC_B->get_row(accAC_B_acc);
 
+        ab_buf.clear();
+        mc_buf.clear();
+        size_t n_ab = 0;
+
+        const int llB = n12B - n22B;
+        const int ll = u3ABC.n13() - u3ABC.n23();
+        const int llAC = u3AC.n13() - u3AC.n23();
+
         for (int n12A = u3A.n13(); n12A >= u3A.n23(); n12A--)
         {
           for (int n22A = u3A.n23(); n22A >= u3A.n33(); n22A--)
           {
+            const int llA = n12A - n22A;
             for (int n12AB = u3AB.n13(); n12AB >= u3AB.n23(); n12AB--)
             {
               for (int n22AB = u3AB.n23(); n22AB >= u3AB.n33(); n22AB--)
@@ -495,6 +555,13 @@ namespace u3
                     n12A, n22A, n12B, n22B, n12AB, n22AB);
                 if (!accAB_acc.allowed) continue;
                 const auto accAB = cAB->get_row(accAB_acc);
+                const int llAB = n12AB - n22AB;
+                const double phase =
+                    ((llA + ll - llAB - llAC) % 4 == 0) ? 1.0 : -1.0;
+
+                // Hoist accAB out of the C loop: accumulate M_C(rAB_C, rAC)
+                // first, then contract across all (A, AB) pairs via one GEMM.
+                bool any_c = false;
 
                 for (int n12C = u3C.n13(); n12C >= u3C.n23(); n12C--)
                 {
@@ -504,31 +571,54 @@ namespace u3
                         n12AB, n22AB, n12C, n22C,
                         u3ABC.n13(), u3ABC.n23());
                     if (!accAB_C_acc.allowed) continue;
-                    const auto accAB_C = cAB_C->get_row(accAB_C_acc);
 
                     auto accAC_acc = cAC->find_row(
                         n12A, n22A, n12C, n22C,
                         u3AC.n13(), u3AC.n23());
                     if (!accAC_acc.allowed) continue;
+
+                    const int llC = n12C - n22C;
+                    const double scale =
+                        phase * racahs.get({llB, llA, ll, llC, llAB, llAC});
+                    if (scale == 0.0) continue;
+
+                    if (!any_c)
+                    {
+                      const size_t old_ab = ab_buf.size();
+                      ab_buf.resize(old_ab + static_cast<size_t>(rhoABmax));
+                      for (int rAB = 0; rAB < rhoABmax; ++rAB)
+                        ab_buf[old_ab + static_cast<size_t>(rAB)] = accAB(rAB);
+                      mc_buf.resize((n_ab + 1) * ac_cols, 0.0);
+                      ++n_ab;
+                      any_c = true;
+                    }
+
+                    const auto accAB_C = cAB_C->get_row(accAB_C_acc);
                     const auto accAC = cAC->get_row(accAC_acc);
-
-                    int llA = n12A - n22A, llB = n12B - n22B,
-                        ll = u3ABC.n13() - u3ABC.n23(), llC = n12C - n22C,
-                        llAB = n12AB - n22AB, llAC = u3AC.n13() - u3AC.n23();
-
-                    double phase = ((llA + ll - llAB - llAC) % 4 == 0) ? 1 : -1;
-                    double racah = racahs.get({llB, llA, ll, llC, llAB, llAC});
-
-                    for (int rAB = 0; rAB < rhoABmax; rAB++)
-                      for (int rAB_C = 0; rAB_C < rhoAB_Cmax; rAB_C++)
-                        for (int rAC = 0; rAC < rhoACmax; rAC++)
-                          B(r, (rAB * rhoAB_Cmax + rAB_C) * rhoACmax + rAC) 
-                            += phase * racah * accAB(rAB) * accAB_C(rAB_C) * accAC(rAC);
+                    Eigen::Map<RowMatXd>(mc_buf.data() + (n_ab - 1) * ac_cols,
+                                         rhoAB_Cmax, rhoACmax)
+                        .noalias() += (scale * accAB_C.transpose()) * accAC;
                   }
                 }
               }
             }
           }
+        }
+
+        if (n_ab > 0)
+        {
+          Eigen::Map<RowMatXd>(b_row_buf.data(), rhoABmax,
+                               static_cast<Eigen::Index>(ac_cols))
+              .noalias() =
+              Eigen::Map<const RowMatXd>(ab_buf.data(),
+                                         static_cast<Eigen::Index>(n_ab),
+                                         rhoABmax)
+                  .transpose() *
+              Eigen::Map<const RowMatXd>(mc_buf.data(),
+                                         static_cast<Eigen::Index>(n_ab),
+                                         static_cast<Eigen::Index>(ac_cols));
+          B.row(r) = Eigen::Map<const Eigen::RowVectorXd>(
+              b_row_buf.data(), static_cast<Eigen::Index>(n_cols));
         }
         r++;
       }
@@ -645,16 +735,11 @@ namespace u3
       const u3::irrep& u3AB, int rhoABmax, int rhoAB_Cmax,
       const u3::irrep& u3AC, int rhoACmax, int rhoAC_Bmax)
     {
-      std::vector<u3::gelfand> gArrA = u3::gelfandBasis(u3A),
-                               gArrB = u3::gelfandBasis(u3B),
-                               gArrC = u3::gelfandBasis(u3C),
-                               gArrAB = u3::gelfandBasis(u3AB),
-                               gArrAC = u3::gelfandBasis(u3AC),
-                               gArrABC = u3::gelfandBasis(u3ABC);
-
-      return Z6(u3B,gArrB,u3A,gArrA,u3ABC,gArrABC,u3C,gArrC,
-                u3AB,gArrAB,rhoABmax,rhoAB_Cmax,
-                u3AC,gArrAC,rhoACmax,rhoAC_Bmax).data();
+      // Z6 fetches WigU3U2 tables directly and never reads the Gelfand bases.
+      static const std::vector<u3::gelfand> empty_g;
+      return Z6(u3B, empty_g, u3A, empty_g, u3ABC, empty_g, u3C, empty_g,
+                u3AB, empty_g, rhoABmax, rhoAB_Cmax,
+                u3AC, empty_g, rhoACmax, rhoAC_Bmax).data();
     }
 
   public:
