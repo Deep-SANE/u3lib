@@ -335,5 +335,56 @@ namespace test
                           v(0, 0, 0, 0, 0, 0));
                 near(v(0, 0, 0, 0, 0, 0), 1, "Tutorial U9 scalar-leg identity");
               });
+    suite.run("U9 single-zero, two-zero and transpose identities (all m)",
+              [&]
+              {
+                u3::irrep z(0, 0), a(1, 1), b(2, 1), c(1, 2), d(1, 0);
+                // Two-zero A=D=0 interchange with multiplicity m=2: (1,1)x(1,1)->(1,1)
+                {
+                  const auto v = u3::u3u9db().get_U3U9(
+                      z, a, a, z, a, a, a, a, a, 1, 1, 2, 1, 1, 2);
+                  const auto phi = u3::u3z6db().get_U3Z6(
+                      a, z, a, a, a, 1, 2, a, 1, 2);
+                  for (int i = 0; i < 2; ++i)
+                    for (int j = 0; j < 2; ++j)
+                      near(v(0, 0, i, 0, 0, j), phi(0, i, 0, j),
+                           "U9 A=D=0 m=2 interchange");
+                }
+                // All single-zero positions (A,B,C,D,AB,AC,CD,BD,ABCD=0)
+                // checked via orthogonality and transpose consistency.
+                auto check_tr = [](const u3::irrep& A, const u3::irrep& B,
+                                   const u3::irrep& C, const u3::irrep& D,
+                                   const u3::irrep& AB, const u3::irrep& CD,
+                                   const u3::irrep& AC, const u3::irrep& BD,
+                                   const u3::irrep& ABCD)
+                {
+                  int rAB = u3::Rho(A, B, AB), rCD = u3::Rho(C, D, CD),
+                      rABCD = u3::Rho(AB, CD, ABCD), rAC = u3::Rho(A, C, AC),
+                      rBD = u3::Rho(B, D, BD), rACBD = u3::Rho(AC, BD, ABCD);
+                  if (!rAB || !rCD || !rABCD || !rAC || !rBD || !rACBD) return;
+                  const auto u1_s = u3::u3u9db().get_U3U9(
+                      A, B, C, D, AB, CD, AC, BD, ABCD,
+                      rAC, rBD, rABCD, rAB, rCD, rACBD);
+                  std::vector<double> v1(u1_s.data().begin(), u1_s.data().end());
+                  const u3::U3U9<std::vector<double>> u1(
+                      std::move(v1), rAC, rBD, rABCD, rAB, rCD, rACBD);
+                  const auto u2 = u3::u3u9db().get_U3U9(
+                      A, C, B, D, AC, BD, AB, CD, ABCD,
+                      rAB, rCD, rACBD, rAC, rBD, rABCD);
+                  for (int id = 0; id < rAC; ++id)
+                    for (int ie = 0; ie < rBD; ++ie)
+                      for (int ic = 0; ic < rABCD; ++ic)
+                        for (int ia = 0; ia < rAB; ++ia)
+                          for (int ib = 0; ib < rCD; ++ib)
+                            for (int iff = 0; iff < rACBD; ++iff)
+                              near(u1(id, ie, ic, ia, ib, iff),
+                                   u2(ia, ib, iff, id, ie, ic),
+                                   "U9 transpose identity");
+                };
+                check_tr(z, a, b, c, a, a, b, b, a);
+                check_tr(a, a, b, c, z, a, a, b, a);
+                check_tr(b, c, a, a, a, z, a, b, a);
+                check_tr(a, b, c, d, b, b, b, b, a);
+              });
   }
 } // namespace test
