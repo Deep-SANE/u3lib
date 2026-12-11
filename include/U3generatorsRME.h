@@ -28,7 +28,7 @@ namespace u3
     {
       for (int j = 0; j < RME.cols(); j++)
       {
-        if (bra.L() != ket.L())
+        if (bra.L() != ket.L() || i != j)
         {
           RME(i, j) = 0.0;
         }
@@ -59,6 +59,36 @@ namespace u3
 
     for (int j = 0; j < ket.kappa(); j++)
       ket_kappa.push_back(j);
+
+    // Closed form for 1-row (lam, 0) and dual 1-row (0, mu) irreps (kappa = 1,
+    // allowed L share parity so only m in {0, +2, -2} is nonzero; m = -2 falls
+    // through to the symmetric m = +2 branch below).
+    if (bra.irr() == ket.irr() && (bra.mu() == 0 || bra.lam() == 0) &&
+        (m == 0 || m == 2))
+    {
+      const bool is_lam0 = (bra.mu() == 0);
+      const double N = static_cast<double>(is_lam0 ? bra.lam() : bra.mu());
+      const double L = static_cast<double>(ket.L());
+      if (m == 0)
+      {
+        if (ket.L() > 0)
+        {
+          const double val =
+              (2.0 * N + 3.0) *
+              std::sqrt(L * (L + 1.0) * (2.0 * L + 1.0) /
+                        (6.0 * (2.0 * L - 1.0) * (2.0 * L + 3.0)));
+          RME(0, 0) = is_lam0 ? val : -val;
+        }
+      }
+      else // m == 2
+      {
+        const double val =
+            std::sqrt(((L + 1.0) * (L + 2.0) / (2.0 * L + 3.0)) *
+                      (N - L) * (N + L + 3.0));
+        RME(0, 0) = is_lam0 ? -val : val;
+      }
+      return RME;
+    }
 
     // Implementation here are based on Eqs. (51)-(53) in F. Pan et al, Nucl.
     // Phys. A 952, 70-99 (2016). Note that my convention for reduced matrix

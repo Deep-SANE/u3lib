@@ -11,11 +11,11 @@
 
 #include <Int.h>
 #include <so3Coeffs/SO3_CGC.h>          // namespace u2 (selection rule)
+#include <so3Coeffs/SO3_Racah.h>        // single-zero Fano -> Racah reduction
 #include <so3Coeffs/wigner_backend.h>   // utils::wigner::wig9jj
 
 #ifdef UTILS_SO3_FANO_CACHE
-//#include <boost/unordered/unordered_flat_map.hpp>
-#include <unordered_map>
+#include <boost/unordered/unordered_flat_map.hpp>
 #include <boost/container_hash/hash.hpp>
 #endif
 
@@ -35,12 +35,8 @@ namespace utils
     enum { LL1, LL2, LL12, LL3, LL4, LL34, LL13, LL24, LL };
 
 #ifdef UTILS_SO3_FANO_CACHE
-    /*
     using map_type =
         boost::unordered_flat_map<key_type, value_type, boost::hash<key_type>>;
-    */
-    using map_type =
-        std::unordered_map<key_type, value_type, boost::hash<key_type>>;
 
     inline static map_type* cache_ = nullptr;
 #pragma omp threadprivate(cache_)
@@ -89,14 +85,46 @@ namespace utils
       f_log << "\n";
 #endif
 
-      // SU(2) selection rule:
-      if ((u2::mult(safe_key[LL1], safe_key[LL2], safe_key[LL12]) == 0) ||
-          (u2::mult(safe_key[LL3], safe_key[LL4], safe_key[LL34]) == 0) ||
-          (u2::mult(safe_key[LL1], safe_key[LL3], safe_key[LL13]) == 0) ||
-          (u2::mult(safe_key[LL2], safe_key[LL4], safe_key[LL24]) == 0) ||
-          (u2::mult(safe_key[LL12], safe_key[LL34], safe_key[LL]) == 0) ||
-          (u2::mult(safe_key[LL13], safe_key[LL24], safe_key[LL]) == 0))
+      // SU(2) selection rule (triangle + parity):
+      const int ll1 = static_cast<int>(safe_key[LL1]);
+      const int ll2 = static_cast<int>(safe_key[LL2]);
+      const int ll12 = static_cast<int>(safe_key[LL12]);
+      const int ll3 = static_cast<int>(safe_key[LL3]);
+      const int ll4 = static_cast<int>(safe_key[LL4]);
+      const int ll34 = static_cast<int>(safe_key[LL34]);
+      const int ll13 = static_cast<int>(safe_key[LL13]);
+      const int ll24 = static_cast<int>(safe_key[LL24]);
+      const int ll = static_cast<int>(safe_key[LL]);
+
+      if ((u2::mult(ll1, ll2, ll12) == 0) || (u2::mult(ll3, ll4, ll34) == 0) ||
+          (u2::mult(ll1, ll3, ll13) == 0) || (u2::mult(ll2, ll4, ll24) == 0) ||
+          (u2::mult(ll12, ll34, ll) == 0) || (u2::mult(ll13, ll24, ll) == 0) ||
+          (((ll1 + ll2 + ll12) & 1) != 0) || (((ll3 + ll4 + ll34) & 1) != 0) ||
+          (((ll1 + ll3 + ll13) & 1) != 0) || (((ll2 + ll4 + ll24) & 1) != 0) ||
+          (((ll12 + ll34 + ll) & 1) != 0) || (((ll13 + ll24 + ll) & 1) != 0))
         return 0.0;
+
+      // Exact O(1) two-zero and single-zero closed forms (bypass cache lookup):
+      if ((ll1 == 0 && ll2 == 0) || (ll3 == 0 && ll4 == 0) ||
+          (ll1 == 0 && ll3 == 0) || (ll2 == 0 && ll4 == 0) ||
+          (ll2 == 0 && ll3 == 0))
+        return 1.0;
+      if (ll1 == 0 && ll4 == 0)
+        return (((ll2 + ll3 - ll) & 3) == 0) ? 1.0 : -1.0;
+      if (ll3 == 0)
+        return racahs().get({safe_key[LL1], safe_key[LL2], safe_key[LL],
+                             safe_key[LL4], safe_key[LL12], safe_key[LL24]});
+      if (ll2 == 0)
+        return racahs().get({safe_key[LL1], safe_key[LL3], safe_key[LL],
+                             safe_key[LL4], safe_key[LL13], safe_key[LL34]});
+      if (ll4 == 0)
+      {
+        const double sgn =
+            (((ll1 + 2 * ll2 - ll12 + ll13 - ll) & 3) == 0) ? 1.0 : -1.0;
+        return sgn *
+               racahs().get({safe_key[LL2], safe_key[LL1], safe_key[LL],
+                             safe_key[LL3], safe_key[LL12], safe_key[LL13]});
+      }
 
       uint64_t key1 =
         (uint64_t(safe_key[0]) << 56) | (uint64_t(safe_key[1]) << 48) |

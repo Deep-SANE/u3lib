@@ -439,5 +439,92 @@ namespace test
                 for (size_t idx = 0; idx < u_sol.size(); ++idx)
                   near(u_db[idx], u_sol[idx], "U3 U6 m>1 reversal");
               });
+
+    suite.run("Phase 5: SO3 CGC/Racah/Fano zero-l bypasses and scalar decomposition",
+              [&]
+              {
+                // Verify SO3_CGC zero-l bypasses against direct wig3jj (int & half-int).
+                for (int l = 0; l <= 5; ++l)
+                  for (int m = -l; m <= l; m += 2)
+                  {
+                    auto ref_cgc = [](int a, int b, int c, int ma, int mb, int mc)
+                    {
+                      double ph = ((-a + b - mc) % 4 == 0) ? 1.0 : -1.0;
+                      return ph * std::sqrt(c + 1.0) *
+                             utils::wigner::wig3jj(a, b, c, ma, mb, -mc);
+                    };
+                    near(utils::cgcs().get({0, l, l, 0, m, m}),
+                         ref_cgc(0, l, l, 0, m, m), "SO3_CGC l1=0");
+                    near(utils::cgcs().get({l, 0, l, m, 0, m}),
+                         ref_cgc(l, 0, l, m, 0, m), "SO3_CGC l2=0");
+                    near(utils::cgcs().get({l, l, 0, m, -m, 0}),
+                         ref_cgc(l, l, 0, m, -m, 0), "SO3_CGC l3=0");
+                  }
+                // Verify SO3_Racah all 6 zero-l bypasses against direct wig6jj.
+                auto check_racah = [](int a, int b, int c, int d, int e, int f)
+                {
+                  double got = utils::racahs().get(
+                      {utils::UInt8(a), utils::UInt8(b), utils::UInt8(c),
+                       utils::UInt8(d), utils::UInt8(e), utils::UInt8(f)});
+                  double ph = ((a + b + d + c) % 4 == 0) ? 1.0 : -1.0;
+                  double ref = ph * std::sqrt((e + 1.0) * (f + 1.0)) *
+                               utils::wigner::wig6jj(a, b, e, d, c, f);
+                  near(got, ref, "SO3_Racah zero-l bypass");
+                };
+                for (int a = 0; a <= 4; ++a)
+                  for (int b = 0; b <= 4; ++b)
+                    for (int c = std::abs(a - b); c <= a + b; c += 2)
+                    {
+                      check_racah(0, a, c, b, a, c);
+                      check_racah(a, 0, c, b, a, b);
+                      check_racah(a, b, c, 0, c, b);
+                      check_racah(a, b, 0, c, c, a);
+                      check_racah(a, a, b, b, 0, c);
+                      check_racah(a, b, a, b, c, 0);
+                    }
+                // Verify SO3_Fano zero-l bypasses against direct wig9jj.
+                auto check_fano = [](int l1, int l2, int l12, int l3, int l4,
+                                     int l34, int l13, int l24, int ll)
+                {
+                  double got = utils::fanos().get(
+                      {utils::UInt8(l1), utils::UInt8(l2), utils::UInt8(l12),
+                       utils::UInt8(l3), utils::UInt8(l4), utils::UInt8(l34),
+                       utils::UInt8(l13), utils::UInt8(l24), utils::UInt8(ll)});
+                  double fac = std::sqrt((l12 + 1.0) * (l34 + 1.0) *
+                                         (l13 + 1.0) * (l24 + 1.0));
+                  double ref = fac * utils::wigner::wig9jj(
+                                         l1, l2, l12, l3, l4, l34, l13, l24, ll);
+                  near(got, ref, "SO3_Fano zero-l bypass");
+                };
+                for (int a = 0; a <= 3; ++a)
+                  for (int b = 0; b <= 3; ++b)
+                    for (int c = 0; c <= 3; ++c)
+                      for (int ab = std::abs(a - b); ab <= a + b; ab += 2)
+                        for (int bc = std::abs(b - c); bc <= b + c; bc += 2)
+                          for (int ll = std::abs(ab - c); ll <= ab + c; ll += 2)
+                          {
+                            if (u2::mult(a, bc, ll) && ((a + bc + ll) & 1) == 0)
+                            {
+                              check_fano(a, b, ab, 0, c, c, a, bc, ll); // l3=0
+                              check_fano(a, 0, a, b, c, bc, ab, c, ll); // l2=0
+                            }
+                            for (int ac = std::abs(a - c); ac <= a + c; ac += 2)
+                              if (u2::mult(ac, b, ll) && ((ac + b + ll) & 1) == 0)
+                                check_fano(a, b, ab, c, 0, c, ac, b, ll); // l4=0
+                          }
+                // Two-zero Fano (l1=l4=0)
+                for (int b = 0; b <= 4; ++b)
+                  for (int c = 0; c <= 4; ++c)
+                    for (int ll = std::abs(b - c); ll <= b + c; ll += 2)
+                      check_fano(0, b, b, c, 0, c, c, b, ll);
+
+                // Scalar decomposition short-circuits
+                auto [r1, m1] = u3::decomposition(u3::irrep(0, 0), u3::irrep(3, 2));
+                require(r1.size() == 1 && r1[0] == u3::irrep(3, 2) && m1[0] == 1,
+                        "u3::decomposition left scalar");
+                auto [r2, m2] = u3::decomposition(u3::irrep(3, 2), u3::irrep(0, 0));
+                require(r2.size() == 1 && r2[0] == u3::irrep(3, 2) && m2[0] == 1,
+                        "u3::decomposition right scalar");
+              });
   }
 } // namespace test

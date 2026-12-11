@@ -11,8 +11,7 @@
 #include <so3Coeffs/wigner_backend.h>
 
 #ifdef UTILS_SO3_CGS_CACHE
-//#include <boost/unordered/unordered_flat_map.hpp>
-#include <unordered_map>
+#include <boost/unordered/unordered_flat_map.hpp>
 #endif
 
 #ifdef UTILS_SO3_LOG
@@ -41,8 +40,7 @@ namespace utils
     enum { LL1, LL2, LL3, MM1, MM2, MM3 };
 
 #ifdef UTILS_SO3_CGS_CACHE
-    // using map_type = boost::unordered_flat_map<key_type, value_type>;
-    using map_type = std::unordered_map<key_type, value_type>;
+    using map_type = boost::unordered_flat_map<key_type, value_type>;
 
     inline static map_type* cache_ = nullptr;
 #pragma omp threadprivate(cache_)
@@ -86,11 +84,26 @@ namespace utils
 #endif
 
       // SU(2) selection rule:
-      if ((u2::mult((int8_t)safe_key[LL1], (int8_t)safe_key[LL2],
-                    (int8_t)safe_key[LL3]) == 0) ||
-          (((int8_t)safe_key[MM1] + (int8_t)safe_key[MM2]) !=
-           (int8_t)safe_key[MM3]))
+      const int ll1 = static_cast<int>(safe_key[LL1]);
+      const int ll2 = static_cast<int>(safe_key[LL2]);
+      const int ll3 = static_cast<int>(safe_key[LL3]);
+      const int mm1 = static_cast<int>(safe_key[MM1]);
+      const int mm2 = static_cast<int>(safe_key[MM2]);
+      const int mm3 = static_cast<int>(safe_key[MM3]);
+
+      if ((u2::mult(ll1, ll2, ll3) == 0) || ((mm1 + mm2) != mm3) ||
+          (((ll1 + ll2 + ll3) & 1) != 0) || (std::abs(mm1) > ll1) ||
+          (std::abs(mm2) > ll2) || (std::abs(mm3) > ll3) ||
+          (((ll1 - mm1) & 1) != 0) || (((ll2 - mm2) & 1) != 0))
         return 0.0;
+
+      // Exact O(1) zero-l closed forms (bypass cache lookup):
+      if (ll1 == 0 || ll2 == 0) return 1.0;
+      if (ll3 == 0)
+      {
+        const double sgn = (((ll1 - mm1) & 3) == 0) ? 1.0 : -1.0;
+        return sgn / std::sqrt(static_cast<double>(ll1 + 1));
+      }
 
       key_type key =
         (uint64_t(uint8_t(safe_key[0])) << 56) |

@@ -82,6 +82,11 @@ namespace su3
   inline std::pair<std::vector<su3::irrep>, std::vector<int>>
   decomposition(const su3::irrep& su3a, const su3::irrep& su3b)
   {
+    if (su3a.lam() == 0 && su3a.mu() == 0)
+      return {{su3b}, {1}};
+    if (su3b.lam() == 0 && su3b.mu() == 0)
+      return {{su3a}, {1}};
+
     std::vector<su3::irrep> su3cs;
     std::vector<int> rhomaxs;
 
@@ -141,6 +146,19 @@ namespace u3
   inline std::pair<std::vector<u3::irrep>, std::vector<int>>
   decomposition(const u3::irrep& u31, const u3::irrep& u32)
   {
+    if (u31.lam() == 0 && u31.mu() == 0)
+    {
+      u3::irrep r = u32;
+      r.normalize();
+      return {{r}, {1}};
+    }
+    if (u32.lam() == 0 && u32.mu() == 0)
+    {
+      u3::irrep r = u31;
+      r.normalize();
+      return {{r}, {1}};
+    }
+
     std::vector<u3::irrep> u3cs;
     std::vector<int> rhomaxs;
 

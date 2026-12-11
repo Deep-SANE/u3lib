@@ -131,6 +131,48 @@ namespace test
           require(bk_L[0] == 0 && bk_L[1] == 1, "RME_L bra_kappa zero-based");
           require(kk_L[0] == 0 && kk_L[1] == 1, "RME_L ket_kappa zero-based");
           require(rme_L.rows() == 2 && rme_L.cols() == 2, "RME_L shape");
+          const double expected_L = std::sqrt(2.0 * 3.0 * 5.0);
+          near(rme_L(0, 0), expected_L, "RME_L diagonal (0,0)");
+          near(rme_L(1, 1), expected_L, "RME_L diagonal (1,1)");
+          near(rme_L(0, 1), 0.0, "RME_L off-diagonal (0,1) must vanish");
+          near(rme_L(1, 0), 0.0, "RME_L off-diagonal (1,0) must vanish");
+
+          // Verify 1-row (lam, 0) and dual (0, mu) RME_Q closed forms (m=0,+2,-2)
+          for (int N : {2, 4, 5})
+          {
+            for (bool is_lam0 : {true, false})
+            {
+              u3::irrep ir = is_lam0 ? u3::irrep(N, 0) : u3::irrep(0, N);
+              auto pb = u3::physicalBasis(ir);
+              for (auto p : pb)
+              {
+                const double L = static_cast<double>(p.L());
+                std::vector<int> b0, k0;
+                auto q0 = u3::RME_Q(p, p, b0, k0);
+                double exp0 =
+                    (p.L() == 0)
+                        ? 0.0
+                        : (is_lam0 ? 1.0 : -1.0) * (2.0 * N + 3.0) *
+                              std::sqrt(L * (L + 1.0) * (2.0 * L + 1.0) /
+                                        (6.0 * (2.0 * L - 1.0) *
+                                         (2.0 * L + 3.0)));
+                near(q0(0, 0), exp0, "RME_Q 1-row m=0");
+                if (p.L() + 2 <= N)
+                {
+                  u3::physicalvector p2(ir, p.L() + 2);
+                  std::vector<int> bp, kp, bm, km;
+                  auto qp = u3::RME_Q(p2, p, bp, kp);
+                  auto qm = u3::RME_Q(p, p2, bm, km);
+                  double exp2 =
+                      (is_lam0 ? -1.0 : 1.0) *
+                      std::sqrt(((L + 1.0) * (L + 2.0) / (2.0 * L + 3.0)) *
+                                (N - L) * (N + L + 3.0));
+                  near(qp(0, 0), exp2, "RME_Q 1-row m=+2");
+                  near(qm(0, 0), exp2, "RME_Q 1-row m=-2");
+                }
+              }
+            }
+          }
 
           std::vector<int> bk_Q, kk_Q;
           auto rme_Q = u3::RME_Q(p22_2, p22_2, bk_Q, kk_Q);

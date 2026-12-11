@@ -12,8 +12,7 @@
 #include <so3Coeffs/wigner_backend.h>
 
 #ifdef UTILS_SO3_RACAH_CACHE
-//#include <boost/unordered/unordered_flat_map.hpp>
-#include <unordered_map>
+#include <boost/unordered/unordered_flat_map.hpp>
 #endif
 
 #ifdef UTILS_SO3_LOG
@@ -31,8 +30,7 @@ namespace utils
     enum { LL1, LL2, LL, LL3, LL12, LL23 };
 
 #ifdef UTILS_SO3_RACAH_CACHE
-    // using map_type = boost::unordered_flat_map<key_type, value_type>;
-    using map_type = std::unordered_map<key_type, value_type>;
+    using map_type = boost::unordered_flat_map<key_type, value_type>;
 
     inline static map_type* cache_ = nullptr;
 #pragma omp threadprivate(cache_)
@@ -77,12 +75,36 @@ namespace utils
       f_log << "\n";
 #endif
 
-      // SU(2) selection rule:
-      if ((u2::mult(safe_key[LL1], safe_key[LL2], safe_key[LL12]) == 0) || 
-          (u2::mult(safe_key[LL12], safe_key[LL3], safe_key[LL]) == 0) ||
-          (u2::mult(safe_key[LL2], safe_key[LL3], safe_key[LL23]) == 0) || 
-          (u2::mult(safe_key[LL1], safe_key[LL23], safe_key[LL]) == 0))
+      // SU(2) selection rule (triangle + parity):
+      const int ll1 = static_cast<int>(safe_key[LL1]);
+      const int ll2 = static_cast<int>(safe_key[LL2]);
+      const int ll = static_cast<int>(safe_key[LL]);
+      const int ll3 = static_cast<int>(safe_key[LL3]);
+      const int ll12 = static_cast<int>(safe_key[LL12]);
+      const int ll23 = static_cast<int>(safe_key[LL23]);
+
+      if ((u2::mult(ll1, ll2, ll12) == 0) || (u2::mult(ll12, ll3, ll) == 0) ||
+          (u2::mult(ll2, ll3, ll23) == 0) || (u2::mult(ll1, ll23, ll) == 0) ||
+          (((ll1 + ll2 + ll12) & 1) != 0) || (((ll12 + ll3 + ll) & 1) != 0) ||
+          (((ll2 + ll3 + ll23) & 1) != 0) || (((ll1 + ll23 + ll) & 1) != 0))
         return 0.0;
+
+      // Exact O(1) zero-l closed forms (bypass cache lookup):
+      if (ll1 == 0 || ll2 == 0 || ll3 == 0 || ll == 0) return 1.0;
+      if (ll12 == 0)
+      {
+        const double sgn = (((3 * ll1 + 3 * ll3 + ll23) & 3) == 0) ? 1.0 : -1.0;
+        return sgn * std::sqrt(static_cast<double>(ll23 + 1) /
+                               (static_cast<double>(ll1 + 1) *
+                                static_cast<double>(ll3 + 1)));
+      }
+      if (ll23 == 0)
+      {
+        const double sgn = (((3 * ll1 + 3 * ll2 + ll12) & 3) == 0) ? 1.0 : -1.0;
+        return sgn * std::sqrt(static_cast<double>(ll12 + 1) /
+                               (static_cast<double>(ll1 + 1) *
+                                static_cast<double>(ll2 + 1)));
+      }
 
       key_type key = 
         (uint64_t(safe_key[0]) << 56) | (uint64_t(safe_key[1]) << 48) |
