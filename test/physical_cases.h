@@ -147,5 +147,56 @@ namespace test
           require(bk_Q02[0] == 0, "RME_Q m=-2 bra_kappa zero-based");
           require(kk_Q02[0] == 0 && kk_Q02[1] == 1, "RME_Q m=-2 ket_kappa zero-based");
         });
+
+    suite.run("Phase 4: phys_to_cano recurrences and WigU3SO3 scalar/symmetry fast paths",
+              [&]
+              {
+                // Verify (0, mu) and (lam, 0) 2-term recurrence matches Lprojection nullspace.
+                for (int mu = 0; mu <= 8; ++mu)
+                {
+                  u3::irrep ir(0, mu);
+                  auto gArr = u3::gelfandBasis(ir);
+                  for (auto p : u3::physicalBasis(ir))
+                  {
+                    auto [c, T] = u3::phys_to_cano(p, p.L(), gArr);
+                    auto Lproj = u3::Lprojection(gArr, c);
+                    auto T_ref = utils::null_space(Lproj);
+                    require(T.rows() == T_ref.rows() && T.cols() == T_ref.cols(),
+                            "U3 single-row phys_to_cano shape");
+                    near((T - T_ref).norm(), 0.0,
+                         "U3 single-row phys_to_cano vs QR", 1e-11, 0.0);
+                  }
+                }
+                // Compare WigU3SO3_db (scalar + safe S3xZ2 symmetries) against
+                // direct u3::WigU3SO3 across non-sc, mixed-sc, and unsafe sc cases.
+                std::vector<std::tuple<u3::irrep, u3::irrep, u3::irrep>> triples = {
+                    {{0, 0}, {3, 1}, {3, 1}},
+                    {{3, 1}, {0, 0}, {3, 1}},
+                    {{3, 1}, {1, 3}, {0, 0}}, // output scalar non-sc (kappa > 1)
+                    {{4, 4}, {4, 4}, {0, 0}}, // output scalar sc (incl. kappa=2 unsafe!)
+                    {{2, 1}, {2, 0}, {2, 2}}, // mixed sc (C self-conj)
+                    {{2, 2}, {2, 0}, {3, 1}}, // mixed sc (A self-conj)
+                    {{3, 1}, {2, 0}, {3, 2}}, // all non-sc (full 12-fold)
+                };
+                for (const auto& [A, B, C] : triples)
+                {
+                  int rho = u3::Rho(A, B, C);
+                  auto pa = u3::physicalBasis(A), pb = u3::physicalBasis(B),
+                       pc = u3::physicalBasis(C);
+                  auto [idxs, ref_blocks] = u3::WigU3SO3(rho, pa, pb, pc);
+                  for (size_t t = 0; t < idxs.size(); ++t)
+                  {
+                    auto [ai, bi, ci] = idxs[t];
+                    auto db_v = u3::wigU3SO3db().get_U3SO3(
+                        A.lam(), A.mu(), pa[ai].L(), B.lam(), B.mu(),
+                        pb[bi].L(), C.lam(), C.mu(), pc[ci].L());
+                    require(db_v.size() == ref_blocks[t].size(),
+                            "WigU3SO3 db vs direct size");
+                    for (size_t k = 0; k < db_v.size(); ++k)
+                      near(db_v[k], ref_blocks[t][k],
+                           "WigU3SO3 db vs direct value", 1e-10, 1e-10);
+                  }
+                }
+              });
   }
 } // namespace test

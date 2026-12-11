@@ -301,6 +301,63 @@ namespace u3
    * For an antilinear C, coefficients of superpositions are conjugated too;
    * the formulas above use the real basis coefficients computed here.
    */
+  namespace detail
+  {
+    // Solve the M = L highest-weight physical-to-canonical basis transformation
+    // for lam <= mu (or whenever ADD_SU3LIB_PHASE_U3SO3 is disabled).
+    // Fast paths bypass Lprojection + nullspace solver:
+    //   1. Exact dimension (canoBasis.size() == kappa) -> +I_kappa.
+    //   2. Single-row (0, mu) -> O(mu) factorial-free 2-term recurrence
+    //      (note (lam, 0) delegates here via conjugation).
+    inline Eigen::MatrixXd
+    phys_to_cano_hws(const u3::physicalvector& p,
+                     const std::vector<u3::gelfand>& gArr,
+                     const std::vector<int>& canoBasis)
+    {
+      if (static_cast<int>(canoBasis.size()) == p.kappa())
+        return Eigen::MatrixXd::Identity(p.kappa(), p.kappa());
+
+      if (p.lam() == 0)
+      {
+        const int mu = p.mu();
+        const int L = p.L();
+        const int n = (mu - L) / 2 + 1;
+        std::vector<double> v(static_cast<std::size_t>(n), 0.0);
+        v[0] = 1.0;
+        for (int k = 1; k < n; ++k)
+        {
+          const double num =
+              static_cast<double>((mu - L - 2 * k + 2) * (L + k));
+          const double den = static_cast<double>((mu - L - 2 * k + 1) * k);
+          v[static_cast<std::size_t>(k)] =
+              v[static_cast<std::size_t>(k - 1)] * std::sqrt(num / den);
+        }
+        double norm2 = 0.0;
+        for (double x : v) norm2 += x * x;
+        const double inv_norm = 1.0 / std::sqrt(norm2);
+
+        Eigen::MatrixXd T(canoBasis.size(), 1);
+        for (std::size_t i = 0; i < canoBasis.size(); ++i)
+        {
+          const int k = p.n13() - gArr[canoBasis[i]].n11();
+          T(static_cast<Eigen::Index>(i), 0) =
+              v[static_cast<std::size_t>(k)] * inv_norm;
+        }
+        if (T(0, 0) < 0.0) T = -T;
+        return T;
+      }
+
+      auto Lproj = u3::Lprojection(gArr, canoBasis);
+#if defined(NULLSPACE_SOLVER_KRANS)
+      return utils::null_space_krans(Lproj, p.kappa());
+#elif defined(NULLSPACE_SOLVER_SLEPC)
+      return utils::null_space_slepc(Lproj, p.kappa());
+#else
+      return utils::null_space(Lproj);
+#endif
+    }
+  } // namespace detail
+
   // get the transformation for M <= L
 #define ADD_SU3LIB_PHASE_U3SO3
   inline std::pair<std::vector<int>, Eigen::MatrixXd> 
@@ -343,30 +400,11 @@ namespace u3
     }
     else
     {
-      // Building the projection matrix
-      auto Lproj = u3::Lprojection(gArr, canoBasis);
-      // and solving its null space
-#if defined(NULLSPACE_SOLVER_KRANS)
-      transformation = utils::null_space_krans(Lproj, p.kappa());
-#elif defined(NULLSPACE_SOLVER_SLEPC)
-      transformation = utils::null_space_slepc(Lproj, p.kappa());
-#else
-      transformation = utils::null_space(Lproj);
-#endif
+      transformation = detail::phys_to_cano_hws(p, gArr, canoBasis);
     }
 
 #else // not defining ADD_SU3LIB_PHASE_U3SO3
-    // Building the projection matrix
-    auto Lproj = u3::Lprojection(gArr, canoBasis);
-    // and solving its null space
-#if defined(NULLSPACE_SOLVER_KRANS)
-    transformation = utils::null_space_krans(Lproj, p.kappa());
-#elif defined(NULLSPACE_SOLVER_SLEPC)
-    transformation = utils::null_space_slepc(Lproj, p.kappa());
-#else
-    transformation = utils::null_space(Lproj);
-#endif
-
+    transformation = detail::phys_to_cano_hws(p, gArr, canoBasis);
 #endif
 
     // ensure the nullspace is solved correctly
@@ -458,30 +496,11 @@ namespace u3
     }
     else
     {
-      // Building the projection matrix
-      auto Lproj = u3::Lprojection(gArr, canoBasis[0]);
-      // and solving its null space
-#if defined(NULLSPACE_SOLVER_KRANS)
-      transformation[0] = utils::null_space_krans(Lproj, p.kappa());
-#elif defined(NULLSPACE_SOLVER_SLEPC)
-      transformation[0] = utils::null_space_slepc(Lproj, p.kappa());
-#else
-      transformation[0] = utils::null_space(Lproj);
-#endif
+      transformation[0] = detail::phys_to_cano_hws(p, gArr, canoBasis[0]);
     }
 
 #else // not defining ADD_SU3LIB_PHASE_U3SO3
-    // Building the projection matrix
-    auto Lproj = u3::Lprojection(gArr, canoBasis[0]);
-    // and solving its null space
-#if defined(NULLSPACE_SOLVER_KRANS)
-    transformation[0] = utils::null_space_krans(Lproj, p.kappa());
-#elif defined(NULLSPACE_SOLVER_SLEPC)
-    transformation[0] = utils::null_space_slepc(Lproj, p.kappa());
-#else
-    transformation[0] = utils::null_space(Lproj);
-#endif
-
+    transformation[0] = detail::phys_to_cano_hws(p, gArr, canoBasis[0]);
 #endif
 
     // ensure the nullspace is solved correctly
