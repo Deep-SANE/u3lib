@@ -37,27 +37,23 @@ namespace utils
                                               int nullity)
   {
     int row_num = mat.cols();
-    double epsilon = 1e-10;
+    int rank = row_num - nullity;
 
-    Eigen::MatrixXd result(row_num, nullity);
+    Eigen::MatrixXd result = Eigen::MatrixXd::Zero(row_num, nullity);
 
     for (int i = 0; i < nullity; i++)
     {
-      for (int j = row_num - i; j < row_num; j++)
-        result(j, i) = 0;
-
       result(row_num - i - 1, i) = 1.0;
 
-      for (int j = row_num - i - 2; j >= 0; j--)
+      for (int j = rank - 1; j >= 0; j--)
       {
         double sum = 0.0;
 
         for (int k = j + 1; k < row_num; k++)
           sum += mat(j, k) * result(k, i);
 
-        if (std::fabs(mat(j, j)) < epsilon)
+        if (mat(j, j) == 0.0)
           result(j, i) = 0.0;
-
         else
           result(j, i) = -sum / mat(j, j);
       }
@@ -151,18 +147,20 @@ namespace utils
 
         double factor = mat(i, c);
 
-        if (std::fabs(factor) > tol)
+        if (factor != 0.0)
         {
           mat.row(i) -= factor * mat.row(r);
-          mat(i,c) = 0.0;
+          mat(i, c) = 0.0;
         }
       }
 
       r++;
     }
 
-    // Clean small numbers
-    mat = (mat.array().abs() < tol).select(0.0, mat);
+    // Clean numerical dust well below kNullspaceResidualTol (1e-11) while
+    // keeping pivot selection at tol (1e-10).
+    const double clean_tol = std::min(tol, 1e-13);
+    mat = (mat.array().abs() < clean_tol).select(0.0, mat);
   }
 
   // Anchor each column sign on the first entry with |entry| > sign_tol, then
@@ -224,11 +222,15 @@ namespace utils
   */
   inline Eigen::MatrixXd null_space(const Eigen::MatrixXd& mat)
   {
-    if (mat.size() <= 1)
+    if (mat.cols() == 0)
+      return Eigen::MatrixXd(0, 0);
+    if (mat.rows() == 0)
+      return Eigen::MatrixXd::Identity(mat.cols(), mat.cols());
+    if (mat.rows() == 1 && mat.cols() == 1)
     {
-      Eigen::Matrix<double, 1, 1> one;
-      one(0, 0) = 1;
-      return one;
+      if (std::fabs(mat(0, 0)) <= kSignZeroTol)
+        return Eigen::MatrixXd::Identity(1, 1);
+      return Eigen::MatrixXd(1, 0);
     }
     else
     {
@@ -304,11 +306,15 @@ namespace utils
   // "direct" version for sparse input matrices
   inline Eigen::MatrixXd null_space(const Eigen::SparseMatrix<double>& mat)
   {
-    if (mat.size() <= 1)
+    if (mat.cols() == 0)
+      return Eigen::MatrixXd(0, 0);
+    if (mat.rows() == 0)
+      return Eigen::MatrixXd::Identity(mat.cols(), mat.cols());
+    if (mat.rows() == 1 && mat.cols() == 1)
     {
-      Eigen::Matrix<double, 1, 1> one;
-      one(0, 0) = 1;
-      return one;
+      if (std::fabs(mat.coeff(0, 0)) <= kSignZeroTol)
+        return Eigen::MatrixXd::Identity(1, 1);
+      return Eigen::MatrixXd(1, 0);
     }
     else
     {

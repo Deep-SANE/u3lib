@@ -3,6 +3,7 @@
 
 #include <cassert>
 #include <cmath>
+#include <limits>
 
 #include <Eigen/Dense>
 
@@ -44,11 +45,14 @@ namespace utils
     for (int i = 0; i < zeros.cols(); i++)
     {
       auto norm = zeros.col(i).norm();
+      if (!std::isfinite(norm))
+        return std::numeric_limits<double>::infinity();
       if (norm > error)
         error = norm;
     }
-    // make error relative their lentgh:
-    error /= std::sqrt(zeros.cols());
+    // make error relative to residual vector length:
+    if (zeros.rows() > 0)
+      error /= std::sqrt(static_cast<double>(zeros.rows()));
 
     return error;
   }

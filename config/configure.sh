@@ -295,10 +295,11 @@ if [[ ! -f "$KRANS_DIR/build/libkrans_core.a" || ! -f "$KRANS_DIR/build/libkrans
   eigen_prefix="${EIGEN_DIR%/include/eigen3}"
   eigen_prefix="${eigen_prefix%/include}"
   cmake -S "$KRANS_DIR" -B "$KRANS_DIR/build" -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DCMAKE_CXX_COMPILER="$CXX" \
     -DCMAKE_PREFIX_PATH="$eigen_prefix" \
     -DEIGEN3_INCLUDE_DIR="$EIGEN_DIR" >/dev/null || die "krans: cmake configure failed"
-  cmake --build "$KRANS_DIR/build" -j >/dev/null || die "krans: build failed"
+  cmake --build "$KRANS_DIR/build" -j "$JOBS" >/dev/null || die "krans: build failed"
 fi
 valid_krans "$KRANS_DIR" || die "krans not usable at $KRANS_DIR (need include/krans + build/libkrans_{core,eigen}.a)"
 say "Found krans at $KRANS_DIR"

@@ -1786,6 +1786,8 @@ namespace u3
 
 #ifdef U3LIB_ENABLE_WIGU3U2_CACHE
     void clear() { cache_.clear(); }
+#else
+    void clear() {}
 #endif
   };
 

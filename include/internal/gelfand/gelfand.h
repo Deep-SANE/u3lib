@@ -131,6 +131,7 @@ namespace u3
       {
         auto num = (n13() - n22() + 1) * (n23() - n22()) * (n22() - n33() + 1) *
                   (n11() - n22());
+        if (num == 0) return 0.0;
 
         auto den = (n12() - n22() + 1) * (n12() - n22());
 
@@ -142,6 +143,7 @@ namespace u3
       {
         auto num = (n13() - n12() + 1) * (n12() - n23()) * (n12() - n33() + 1) *
                   (n12() - n11());
+        if (num == 0) return 0.0;
 
         auto den = (n12() - n22() + 1) * (n12() - n22());
 
@@ -175,6 +177,7 @@ namespace u3
       {
         auto num = (n13() - n22() + 1) * (n23() - n22()) * (n22() - n33() + 1) *
                   (n12() - n11());
+        if (num == 0) return 0.0;
 
         auto den = (n12() - n22() + 1) * (n12() - n22());
 
@@ -186,6 +189,7 @@ namespace u3
       {
         auto num = (n13() - n12() + 1) * (n12() - n23()) * (n12() - n33() + 1) *
                   (n11() - n22());
+        if (num == 0) return 0.0;
 
         auto den = (n12() - n22() + 1) * (n12() - n22());
 

@@ -26,7 +26,7 @@ all:
 
 .PHONY: config reconfigure
 config reconfigure:
-	@bash $(CONFIG_DIR)/configure.sh $(CONFIG_ARGS)
+	@bash "$(CONFIG_DIR)/configure.sh" $(CONFIG_ARGS)
 
 .PHONY: test
 test:
@@ -45,24 +45,24 @@ install: all
 	fi; \
 	echo "Installing u3lib headers to $$prefix/include"; \
 	mkdir -p "$$prefix/include"; \
-	cp -R $(U3LIB_ROOT)/include/. "$$prefix/include/"; \
-	cp -R $(U3LIB_ROOT)/utils/. "$$prefix/include/"; \
+	cp -R "$(U3LIB_ROOT)/include/." "$$prefix/include/"; \
+	cp -R "$(U3LIB_ROOT)/utils/." "$$prefix/include/"; \
 	echo "Done. Downstream builds: add -I$$prefix/include"
 
 # Clean removes build artifacts directly, without parsing the sub-Makefiles
 # (those include dependency fragments that require a loaded configuration).
 .PHONY: clean
 clean:
-	rm -rf $(U3LIB_ROOT)/bin
-	rm -f $(U3LIB_ROOT)/python/u3lib.so $(U3LIB_ROOT)/python/u3lib.d
+	rm -rf "$(U3LIB_ROOT)/bin"
+	rm -f "$(U3LIB_ROOT)/python/u3lib.so" "$(U3LIB_ROOT)/python/u3lib.d"
 
 # distclean resets to a pristine checkout: removes the generated config and the
 # external-libs/ tree that `make config` downloads and builds (it is not part of
 # the repository).
 .PHONY: distclean
 distclean: clean
-	rm -f $(CONFIG_DIR)/config.generated.mk
-	rm -rf $(U3LIB_ROOT)/external-libs
+	rm -f "$(CONFIG_DIR)/config.generated.mk"
+	rm -rf "$(U3LIB_ROOT)/external-libs"
 
 # Build the manual reference-generation tool without running it.
 .PHONY: reference-tool

@@ -16,6 +16,7 @@ namespace u3
         std::vector<int>& bra_kappa, std::vector<int>& ket_kappa)
   {
     Eigen::MatrixXd RME(bra.kappa(), ket.kappa());
+    RME.setZero();
 
     // running through the multiplicity labels
     for (int i = 0; i < bra.kappa(); i++)
@@ -24,22 +25,15 @@ namespace u3
     for (int j = 0; j < ket.kappa(); j++)
       ket_kappa.push_back(j);
 
+    if (bra.irr() != ket.irr() || bra.L() != ket.L())
+      return RME;
+
+    // Note that my convention for reduced matrix elements follows a
+    // standard convention, which involves an extra factor of sqrt(2L+1)
+    const double val =
+        std::sqrt(bra.L() * (bra.L() + 1.0) * (2.0 * bra.L() + 1.0));
     for (int i = 0; i < RME.rows(); i++)
-    {
-      for (int j = 0; j < RME.cols(); j++)
-      {
-        if (bra.L() != ket.L() || i != j)
-        {
-          RME(i, j) = 0.0;
-        }
-        else
-        {
-          // Note that my convention for reduced matrix elements follows a
-          // standard convention, which involves an extra factor of sqrt(2L+1)
-          RME(i, j) = std::sqrt(bra.L() * (bra.L() + 1.0) * (2.0 * bra.L() + 1.0));
-        }
-      }
-    }
+      RME(i, i) = val;
 
     return RME;
   }
@@ -60,11 +54,16 @@ namespace u3
     for (int j = 0; j < ket.kappa(); j++)
       ket_kappa.push_back(j);
 
+    // SU(3) generator selection rules: same irrep, non-empty multiplicities,
+    // and SO(3) rank-2 triangle rule |L' - L| <= 2 <= L' + L.
+    if (bra.irr() != ket.irr() || bra.kappa() == 0 || ket.kappa() == 0 ||
+        bra.L() + ket.L() < 2 || std::abs(m) > 2)
+      return RME;
+
     // Closed form for 1-row (lam, 0) and dual 1-row (0, mu) irreps (kappa = 1,
     // allowed L share parity so only m in {0, +2, -2} is nonzero; m = -2 falls
     // through to the symmetric m = +2 branch below).
-    if (bra.irr() == ket.irr() && (bra.mu() == 0 || bra.lam() == 0) &&
-        (m == 0 || m == 2))
+    if ((bra.mu() == 0 || bra.lam() == 0) && (m == 0 || m == 2))
     {
       const bool is_lam0 = (bra.mu() == 0);
       const double N = static_cast<double>(is_lam0 ? bra.lam() : bra.mu());
@@ -207,8 +206,8 @@ namespace u3
           RME(i, j) *= 6.0;
 
           if (i == j)
-            RME(i, j) +=
-                (3.0 * ket.L() - 2.0 * ket.n13() - 2.0 * ket.n23());
+            RME(i, j) += (3.0 * ket.L() - 2.0 * ket.n13() - 2.0 * ket.n23() -
+                          2.0 * ket.n33());
 
           RME(i, j) *= factor;
         }

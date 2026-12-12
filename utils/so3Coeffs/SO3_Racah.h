@@ -32,8 +32,11 @@ namespace utils
 #ifdef UTILS_SO3_RACAH_CACHE
     using map_type = boost::unordered_flat_map<key_type, value_type>;
 
-    inline static map_type* cache_ = nullptr;
-#pragma omp threadprivate(cache_)
+    static map_type& cache()
+    {
+      thread_local map_type c;
+      return c;
+    }
 #endif
 
     static int to_int(auto i) { return static_cast<int>(i); }
@@ -116,9 +119,10 @@ namespace utils
 */
 
 #ifdef UTILS_SO3_RACAH_CACHE
-      auto iter = cache_->find(key);
-      if (iter == cache_->end())
-        iter = cache_->emplace(key, compute(safe_key)).first;
+      auto& c = cache();
+      auto iter = c.find(key);
+      if (iter == c.end())
+        iter = c.emplace(key, compute(safe_key)).first;
       return iter->second;
 #else
       return compute(safe_key);
@@ -126,17 +130,11 @@ namespace utils
     }
 
 #ifdef UTILS_SO3_RACAH_CACHE
-    static void initialize_cache()
-    {
-      assert(cache_ == nullptr);
-      cache_ = new map_type;
-    }
+    static void initialize_cache() {}
 
     static void finalize_cache()
     {
-      assert(cache_ != nullptr);
-      delete cache_;
-      cache_ = nullptr;
+      cache().clear();
     }
 #endif
 

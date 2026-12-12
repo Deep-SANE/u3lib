@@ -363,7 +363,7 @@ PYBIND11_MODULE(u3lib, m)
            }),
            "irrep"_a, "L"_a)
       .def("irr", &u3::physicalvector::irr,
-           py::return_value_policy::reference_internal, "The U(3) irrep.")
+           py::return_value_policy::copy, "The U(3) irrep.")
       .def("lam", &u3::physicalvector::lam)
       .def("lambda_", &u3::physicalvector::lambda)
       .def("mu", &u3::physicalvector::mu)
@@ -442,14 +442,31 @@ PYBIND11_MODULE(u3lib, m)
   // ==========================================================================
   // U3U2: a 1-D coefficient array (a single multiplicity rho). Included for
   // consistency with the family; __call__ and __getitem__ both index by rho.
+  auto checked_index = [](py::ssize_t i, size_t n) -> size_t {
+    if (i < 0) i += static_cast<py::ssize_t>(n);
+    if (i < 0 || static_cast<size_t>(i) >= n) throw py::index_error();
+    return static_cast<size_t>(i);
+  };
+  auto check_dim = [](size_t idx, size_t limit) {
+    if (idx >= limit) throw py::index_error();
+  };
+
   using U3U2_t = u3::U3U2<u3::coeffs_t>;
   py::class_<U3U2_t>(m, "U3U2")
       .def("size", &U3U2_t::size)
+      .def("__len__", &U3U2_t::size)
       .def("empty", &U3U2_t::empty)
       .def("rhomax", &U3U2_t::rhomax)
-      .def("__call__", [](const U3U2_t& o, size_t rho) { return o(rho); },
+      .def("__call__",
+           [check_dim](const U3U2_t& o, size_t rho) {
+             check_dim(rho, o.rhomax());
+             return o(rho);
+           },
            "rho"_a)
-      .def("__getitem__", [](const U3U2_t& o, size_t i) { return o[i]; })
+      .def("__getitem__",
+           [checked_index](const U3U2_t& o, py::ssize_t i) {
+             return o[checked_index(i, o.size())];
+           })
       .def("data", [](const U3U2_t& o) { return to_numpy(o.data()); })
       .def("print", [](const U3U2_t& o) { o.print(); }, "Print formatted coefficients.")
       .def("__str__", &to_str<U3U2_t>);
@@ -457,17 +474,26 @@ PYBIND11_MODULE(u3lib, m)
   using U3SO3_t = u3::U3SO3<utils::SharedCoeffs>;
   py::class_<U3SO3_t>(m, "U3SO3")
       .def("size", &U3SO3_t::size)
+      .def("__len__", &U3SO3_t::size)
       .def("empty", &U3SO3_t::empty)
       .def("kappaAmax", &U3SO3_t::kappaAmax)
       .def("kappaBmax", &U3SO3_t::kappaBmax)
       .def("kappaCmax", &U3SO3_t::kappaCmax)
       .def("rhomax", &U3SO3_t::rhomax)
       .def("__call__",
-           [](const U3SO3_t& o, size_t k1, size_t k2, size_t k3, size_t rho) {
+           [check_dim](const U3SO3_t& o, size_t k1, size_t k2, size_t k3,
+                       size_t rho) {
+             check_dim(k1, o.kappaAmax());
+             check_dim(k2, o.kappaBmax());
+             check_dim(k3, o.kappaCmax());
+             check_dim(rho, o.rhomax());
              return o(k1, k2, k3, rho);
            },
            "kappaA"_a, "kappaB"_a, "kappaC"_a, "rho"_a)
-      .def("__getitem__", [](const U3SO3_t& o, size_t i) { return o[i]; })
+      .def("__getitem__",
+           [checked_index](const U3SO3_t& o, py::ssize_t i) {
+             return o[checked_index(i, o.size())];
+           })
       .def("data", [](const U3SO3_t& o) { return to_numpy_shared(o.data()); })
       .def("print", [](const U3SO3_t& o) { o.print(); }, "Print formatted coefficients.")
       .def("__str__", &to_str<U3SO3_t>);
@@ -475,16 +501,26 @@ PYBIND11_MODULE(u3lib, m)
   using U3U6_t = u3::U3U6<utils::SharedCoeffs>;
   py::class_<U3U6_t>(m, "U3U6")
       .def("size", &U3U6_t::size)
+      .def("__len__", &U3U6_t::size)
       .def("empty", &U3U6_t::empty)
       .def("rhoABmax", &U3U6_t::rhoABmax)
       .def("rhoAB_Cmax", &U3U6_t::rhoAB_Cmax)
       .def("rhoBCmax", &U3U6_t::rhoBCmax)
       .def("rhoA_BCmax", &U3U6_t::rhoA_BCmax)
       .def("__call__",
-           [](const U3U6_t& o, size_t rhoAB, size_t rhoAB_C, size_t rhoBC,
-              size_t rhoA_BC) { return o(rhoAB, rhoAB_C, rhoBC, rhoA_BC); },
+           [check_dim](const U3U6_t& o, size_t rhoAB, size_t rhoAB_C,
+                       size_t rhoBC, size_t rhoA_BC) {
+             check_dim(rhoAB, o.rhoABmax());
+             check_dim(rhoAB_C, o.rhoAB_Cmax());
+             check_dim(rhoBC, o.rhoBCmax());
+             check_dim(rhoA_BC, o.rhoA_BCmax());
+             return o(rhoAB, rhoAB_C, rhoBC, rhoA_BC);
+           },
            "rhoAB"_a, "rhoAB_C"_a, "rhoBC"_a, "rhoA_BC"_a)
-      .def("__getitem__", [](const U3U6_t& o, size_t i) { return o[i]; })
+      .def("__getitem__",
+           [checked_index](const U3U6_t& o, py::ssize_t i) {
+             return o[checked_index(i, o.size())];
+           })
       .def("data", [](const U3U6_t& o) { return to_numpy_shared(o.data()); })
       .def("print", [](const U3U6_t& o) { o.print(); }, "Print formatted coefficients.")
       .def("__str__", &to_str<U3U6_t>);
@@ -492,16 +528,26 @@ PYBIND11_MODULE(u3lib, m)
   using U3Z6_t = u3::U3Z6<utils::SharedCoeffs>;
   py::class_<U3Z6_t>(m, "U3Z6")
       .def("size", &U3Z6_t::size)
+      .def("__len__", &U3Z6_t::size)
       .def("empty", &U3Z6_t::empty)
       .def("rhoABmax", &U3Z6_t::rhoABmax)
       .def("rhoAB_Cmax", &U3Z6_t::rhoAB_Cmax)
       .def("rhoACmax", &U3Z6_t::rhoACmax)
       .def("rhoAC_Bmax", &U3Z6_t::rhoAC_Bmax)
       .def("__call__",
-           [](const U3Z6_t& o, size_t rhoAB, size_t rhoAB_C, size_t rhoAC,
-              size_t rhoAC_B) { return o(rhoAB, rhoAB_C, rhoAC, rhoAC_B); },
+           [check_dim](const U3Z6_t& o, size_t rhoAB, size_t rhoAB_C,
+                       size_t rhoAC, size_t rhoAC_B) {
+             check_dim(rhoAB, o.rhoABmax());
+             check_dim(rhoAB_C, o.rhoAB_Cmax());
+             check_dim(rhoAC, o.rhoACmax());
+             check_dim(rhoAC_B, o.rhoAC_Bmax());
+             return o(rhoAB, rhoAB_C, rhoAC, rhoAC_B);
+           },
            "rhoAB"_a, "rhoAB_C"_a, "rhoAC"_a, "rhoAC_B"_a)
-      .def("__getitem__", [](const U3Z6_t& o, size_t i) { return o[i]; })
+      .def("__getitem__",
+           [checked_index](const U3Z6_t& o, py::ssize_t i) {
+             return o[checked_index(i, o.size())];
+           })
       .def("data", [](const U3Z6_t& o) { return to_numpy_shared(o.data()); })
       .def("print", [](const U3Z6_t& o) { o.print(); }, "Print formatted coefficients.")
       .def("__str__", &to_str<U3Z6_t>);
@@ -509,6 +555,7 @@ PYBIND11_MODULE(u3lib, m)
   using U3U9_t = u3::U3U9<utils::SharedCoeffs>;
   py::class_<U3U9_t>(m, "U3U9")
       .def("size", &U3U9_t::size)
+      .def("__len__", &U3U9_t::size)
       .def("empty", &U3U9_t::empty)
       .def("rhoACmax", &U3U9_t::rhoACmax)
       .def("rhoBDmax", &U3U9_t::rhoBDmax)
@@ -517,12 +564,22 @@ PYBIND11_MODULE(u3lib, m)
       .def("rhoCDmax", &U3U9_t::rhoCDmax)
       .def("rhoACBDmax", &U3U9_t::rhoACBDmax)
       .def("__call__",
-           [](const U3U9_t& o, size_t rhoAC, size_t rhoBD, size_t rhoABCD,
-              size_t rhoAB, size_t rhoCD, size_t rhoACBD) {
+           [check_dim](const U3U9_t& o, size_t rhoAC, size_t rhoBD,
+                       size_t rhoABCD, size_t rhoAB, size_t rhoCD,
+                       size_t rhoACBD) {
+             check_dim(rhoAC, o.rhoACmax());
+             check_dim(rhoBD, o.rhoBDmax());
+             check_dim(rhoABCD, o.rhoABCDmax());
+             check_dim(rhoAB, o.rhoABmax());
+             check_dim(rhoCD, o.rhoCDmax());
+             check_dim(rhoACBD, o.rhoACBDmax());
              return o(rhoAC, rhoBD, rhoABCD, rhoAB, rhoCD, rhoACBD);
            },
            "rhoAC"_a, "rhoBD"_a, "rhoABCD"_a, "rhoAB"_a, "rhoCD"_a, "rhoACBD"_a)
-      .def("__getitem__", [](const U3U9_t& o, size_t i) { return o[i]; })
+      .def("__getitem__",
+           [checked_index](const U3U9_t& o, py::ssize_t i) {
+             return o[checked_index(i, o.size())];
+           })
       .def("data", [](const U3U9_t& o) { return to_numpy_shared(o.data()); })
       .def("print", [](const U3U9_t& o) { o.print(); }, "Print formatted coefficients.")
       .def("__str__", &to_str<U3U9_t>);

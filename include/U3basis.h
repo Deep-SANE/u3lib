@@ -15,7 +15,7 @@ namespace su3
 {
   inline int kmax(int lm, int mu, int L)
   {
-    assert((lm + mu - L) >= 0);
+    if (lm < 0 || mu < 0 || L < 0 || L > lm + mu) return 0;
 
     return (lm + mu - L) / 2 - std::max(0, (lm + 1 - L) / 2) -
            std::max(0, (mu + 1 - L) / 2) + 1;

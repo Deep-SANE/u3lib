@@ -188,6 +188,39 @@ namespace test
           require(bk_Q02.size() == 1 && kk_Q02.size() == 2, "RME_Q m=-2 size");
           require(bk_Q02[0] == 0, "RME_Q m=-2 bra_kappa zero-based");
           require(kk_Q02[0] == 0 && kk_Q02[1] == 1, "RME_Q m=-2 ket_kappa zero-based");
+
+          // L = 0 diagonal and L' = 1, L = 0 must vanish (no NaN)
+          std::vector<int> bk_Q00, kk_Q00;
+          auto rme_Q00 = u3::RME_Q(p22_0, p22_0, bk_Q00, kk_Q00);
+          require(rme_Q00.allFinite(), "RME_Q (2,2) L=0 finite");
+          near(rme_Q00(0, 0), 0.0, "RME_Q (2,2) L=0 vanishes");
+          u3::physicalvector p21_1(u3::irrep(2, 1), 1);
+          u3::physicalvector p21_2(u3::irrep(2, 1), 2);
+          std::vector<int> bk_diff, kk_diff;
+          auto rme_Ldiff = u3::RME_L(p22_2, p21_2, bk_diff, kk_diff);
+          near(rme_Ldiff.norm(), 0.0, "RME_L vanishes across different irreps");
+
+          // Unnormalized n33 != 0 invariance for phys_to_cano and RME_Q
+          u3::irrep ir_norm(2, 1);
+          u3::irrep ir_shift(4, 2, 1); // same (2,1) with n33 = 1
+          u3::physicalvector p_norm(ir_norm, 2);
+          u3::physicalvector p_shift(ir_shift, 2);
+          std::vector<int> bn, kn, bs, ks;
+          auto q_norm = u3::RME_Q(p_norm, p_norm, bn, kn);
+          auto q_shift = u3::RME_Q(p_shift, p_shift, bs, ks);
+          near((q_norm - q_shift).norm(), 0.0,
+               "RME_Q invariant under n33 shift", 1e-11, 0.0);
+          auto g_norm = u3::gelfandBasis(ir_norm);
+          auto g_shift = u3::gelfandBasis(ir_shift);
+          auto [cn, Tn] = u3::phys_to_cano(p_norm, -1, g_norm);
+          auto [cs, Ts] = u3::phys_to_cano(p_shift, -1, g_shift);
+          require(cn.size() == cs.size(), "phys_to_cano M<0 size matches n33 shift");
+          near((Tn - Ts).norm(), 0.0,
+               "phys_to_cano M<0 invariant under n33 shift", 1e-11, 0.0);
+
+          // su3::kmax bounds check
+          require(su3::kmax(2, 0, 3) == 0, "kmax returns 0 for L > lam+mu");
+          require(su3::kmax(2, 0, -1) == 0, "kmax returns 0 for L < 0");
         });
 
     suite.run("Phase 4: phys_to_cano recurrences and WigU3SO3 scalar/symmetry fast paths",

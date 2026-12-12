@@ -194,8 +194,9 @@ namespace u3
         {
           // Mode 2: contract iB -> k2 via one GEMM into row nA_act of mb_act.
           const double phase =
-              (flip_mA && ((phase_lam_plus_LA + gA.n22()) % 2 != 0)) ? -1.0
-                                                                     : 1.0;
+              (flip_mA && ((phase_lam_plus_LA + gA.n22() - n33A) % 2 != 0))
+                  ? -1.0
+                  : 1.0;
           const size_t old_a = ws.ta_act.size();
           ws.ta_act.resize(old_a + KA);
           const double* a_src =
@@ -512,7 +513,8 @@ namespace u3
 
             detail::contract_u3so3_tucker(
                 rhomax, gArrA, canoA, transA, gArrB, canoB, transB,
-                gArrC, canoC, transC, *canoCoeffsTable, coeffs_temp, tucker_ws);
+                gArrC, canoC, transC, *canoCoeffsTable, coeffs_temp, tucker_ws,
+                pArrA[0].n33(), pArrB[0].n33(), pArrC[0].n33());
 
             coeffs_temp /= cgc1;
             coeffs.push_back(coeffs_temp);

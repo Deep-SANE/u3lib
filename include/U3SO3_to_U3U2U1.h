@@ -365,7 +365,8 @@ namespace u3
                  const std::vector<u3::gelfand>& gArr)
   {
     std::vector<int> canoBasis = u3::expand_to_gelfand(p.L(), gArr);
-    Eigen::MatrixXd transformation(canoBasis.size(), p.kappa());
+    Eigen::MatrixXd transformation =
+        Eigen::MatrixXd::Zero(canoBasis.size(), p.kappa());
 
     // Step 1: Generate the HWS M = L
 #ifdef ADD_SU3LIB_PHASE_U3SO3
@@ -380,6 +381,7 @@ namespace u3
       auto [canoBasis_conj, transformation_conj] =
         u3::phys_to_cano(p_conj, p.L(), gArr_conj);
 
+      const int n33 = p.n33();
       for (size_t i = 0; i < canoBasis_conj.size(); i++)
       {
         const auto& g_conj = gArr_conj[canoBasis_conj[i]];
@@ -388,9 +390,9 @@ namespace u3
         for (size_t j = 0; j < canoBasis.size(); j++)
         {
           const auto& g = gArr[canoBasis[j]];
-          if (g.n12() == g_conj.n13() - g_conj.n22() &&
-              g.n22() == g_conj.n13() - g_conj.n12() &&
-              g.n11() == g_conj.n13() - g_conj.n12() - g_conj.n22() + g_conj.n11())
+          if (g.n12() - n33 == g_conj.n13() - g_conj.n22() &&
+              g.n22() - n33 == g_conj.n13() - g_conj.n12() &&
+              g.n11() - n33 == g_conj.n13() - g_conj.n12() - g_conj.n22() + g_conj.n11())
           {
             transformation.row(j) = transformation_conj.row(i) * phase;
             break;
@@ -424,7 +426,8 @@ namespace u3
     if (M < 0)
     {
       std::vector<int> canoBasis_new = u3::expand_to_gelfand(M, gArr);
-      Eigen::MatrixXd transformation_new(canoBasis_new.size(), p.kappa());
+      Eigen::MatrixXd transformation_new =
+          Eigen::MatrixXd::Zero(canoBasis_new.size(), p.kappa());
 
       for (int j = 0; j < canoBasis_new.size(); j++)
       {
@@ -437,7 +440,7 @@ namespace u3
           if (g.n12() == g_new.n12() && g.n22() == g_new.n22() &&
                 g.n12() + g.n22() - g.n11() == g_new.n11())
           {
-            double phase = ((p.lam() + p.L() + g.n22()) %
+            double phase = ((p.lam() + p.L() + g.n22() - p.n33()) %
                             2 == 0) ? 1.0 : -1.0;
             transformation_new.row(j) = phase * transformation.row(k);
             break;
@@ -464,7 +467,7 @@ namespace u3
 #ifdef ADD_SU3LIB_PHASE_U3SO3
     if (p.lam() > p.mu())
     {
-      transformation[0] = Eigen::MatrixXd(canoBasis[0].size(), p.kappa());
+      transformation[0] = Eigen::MatrixXd::Zero(canoBasis[0].size(), p.kappa());
 
       // conjugate irrep
       u3::irrep irr_conj = p.irr().conjugate();
@@ -475,6 +478,7 @@ namespace u3
       auto [canoBasis_conj, transformation_conj] =
         u3::phys_to_cano(p_conj, p.L(), gArr_conj);
 
+      const int n33 = p.n33();
       for (size_t i = 0; i < canoBasis_conj.size(); i++)
       {
         const auto& g_conj = gArr_conj[canoBasis_conj[i]];
@@ -484,9 +488,9 @@ namespace u3
         for (size_t j = 0; j < canoBasis[0].size(); j++)
         {
           const auto& g = gArr[canoBasis[0][j]];
-          if (g.n12() == g_conj.n13() - g_conj.n22() &&
-              g.n22() == g_conj.n13() - g_conj.n12() &&
-              g.n11() == g_conj.n13() - g_conj.n12() - g_conj.n22() + g_conj.n11())
+          if (g.n12() - n33 == g_conj.n13() - g_conj.n22() &&
+              g.n22() - n33 == g_conj.n13() - g_conj.n12() &&
+              g.n11() - n33 == g_conj.n13() - g_conj.n12() - g_conj.n22() + g_conj.n11())
           {
             transformation[0].row(j) = transformation_conj.row(i) * phase;
             break;
@@ -520,7 +524,7 @@ namespace u3
       auto x_m = p.L() - m, x_p = p.L() + m;
       canoBasis[x_m] = u3::expand_to_gelfand(m, gArr);
       transformation[x_m] = 
-          Eigen::MatrixXd(canoBasis[x_m].size(), p.kappa());
+          Eigen::MatrixXd::Zero(canoBasis[x_m].size(), p.kappa());
 
       for (int j = 0; j < canoBasis[x_m].size(); j++)
       {
@@ -533,7 +537,7 @@ namespace u3
           if (g.n12() == g_new.n12() && g.n22() == g_new.n22() &&
               g.n12() + g.n22() - g.n11() == g_new.n11())
           {
-            double phase = ((p.lam() + p.L() + g.n22()) %
+            double phase = ((p.lam() + p.L() + g.n22() - p.n33()) %
                               2 == 0) ? 1.0 : -1.0;
             transformation[x_m].row(j) = phase 
                 * transformation[x_p].row(k);

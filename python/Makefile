@@ -22,7 +22,6 @@ include $(CONFIG_DIR)/make.d/wignernj.mk   # USE_WIGNERNJ -> -lwignernj (shared,
 # Null-space solver: krans when available (static), else dense QR.
 ifeq ($(USE_KRANS),1)
 NULLSPACE_SOLVER := krans
-LDFLAGS += -L$(KRANS_DIR)/build                  # krans static archives (built in place)
 else
 NULLSPACE_SOLVER := qr
 endif

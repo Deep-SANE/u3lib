@@ -65,6 +65,12 @@ namespace utils
     // Same canonicalization helper and tolerances as null_space (QR).
     canonicalize_nullspace(res);
 
+    // Reject rank loss (GramSchmidt zeroing a dependent column) or non-finite
+    // output before checking EA * res, since EA * 0 == 0 would pass otherwise.
+    if (!res.allFinite()) return null_space(EA);
+    for (int i = 0; i < nullity; i++)
+      if (std::abs(res.col(i).norm() - 1.0) > 1e-6) return null_space(EA);
+
     // Inaccurate result -> fall back to QR (graceful; no abort/assert, since
     // this is an opt-in iterative path).
     if (nullspace_error(EA, res) >= nullspace_residual_limit(EA))
