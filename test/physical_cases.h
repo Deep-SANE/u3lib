@@ -240,5 +240,52 @@ namespace test
                   }
                 }
               });
+
+    suite.run("WigU3SO3 zero-copy SharedCoeffs: simultaneous live handles and clear() safety",
+              [&]
+              {
+                // Non-const handles test C++20 requires constraints on U3SO3<SharedCoeffs>.
+                auto w1 = u3::wigU3SO3db().get_U3SO3(2, 2, 2, 2, 2, 2, 2, 2, 2);
+                require(w1.size() == 24 && !w1.empty(), "WigU3SO3 handle w1 size");
+                const double* ptr1 = w1.data().data();
+                std::span<const double> sp1 = w1.data();
+                require(sp1.size() == 24 && sp1.data() == ptr1,
+                        "WigU3SO3 SharedCoeffs implicit std::span");
+                std::vector<double> vec1 = u3::wigU3SO3db().get(2, 2, 2, 2, 2, 2, 2, 2, 2);
+                require(vec1.size() == 24, "WigU3SO3 SharedCoeffs implicit std::vector");
+                u3::U3SO3<u3::coeffs_t> owned1 = w1;
+                require(owned1.size() == 24, "U3SO3<SharedCoeffs> -> U3SO3<coeffs_t>");
+
+                // Fetch distinct cached, remapped, and analytic blocks while w1 stays live.
+                auto w2 = u3::wigU3SO3db().get_U3SO3(1, 1, 1, 1, 1, 1, 1, 1, 2);
+                auto w3 = u3::wigU3SO3db().get_U3SO3(3, 1, 2, 2, 0, 2, 3, 2, 2);
+                auto w4 = u3::wigU3SO3db().get_U3SO3(0, 0, 0, 3, 1, 2, 3, 1, 2);
+                std::vector<double> snap2(w2.data().begin(), w2.data().end());
+                std::vector<double> snap3(w3.data().begin(), w3.data().end());
+                std::vector<double> snap4(w4.data().begin(), w4.data().end());
+
+                for (size_t i = 0; i < vec1.size(); ++i)
+                {
+                  near(w1[i], vec1[i], "w1 intact after subsequent WigU3SO3 lookups");
+                  near(owned1[i], vec1[i], "owned1 matches w1");
+                }
+                near(w1(1, 0, 1, 2), owned1(1, 0, 1, 2),
+                     "non-const w1(...) matches owned1");
+#ifdef U3LIB_ENABLE_WIGU3SO3_CACHE
+                auto w1_hit = u3::wigU3SO3db().get_U3SO3(2, 2, 2, 2, 2, 2, 2, 2, 2);
+                require(w1_hit.data().data() == ptr1,
+                        "WigU3SO3 cache hit returns zero-copy shared buffer");
+#endif
+                // Clear cache and verify all live handles remain intact.
+                u3::wigU3SO3db().clear();
+                for (size_t i = 0; i < vec1.size(); ++i)
+                  near(w1[i], vec1[i], "w1 survives wigU3SO3db().clear()");
+                for (size_t i = 0; i < snap2.size(); ++i)
+                  near(w2[i], snap2[i], "w2 survives wigU3SO3db().clear()");
+                for (size_t i = 0; i < snap3.size(); ++i)
+                  near(w3[i], snap3[i], "w3 survives wigU3SO3db().clear()");
+                for (size_t i = 0; i < snap4.size(); ++i)
+                  near(w4[i], snap4[i], "w4 survives wigU3SO3db().clear()");
+              });
   }
 } // namespace test

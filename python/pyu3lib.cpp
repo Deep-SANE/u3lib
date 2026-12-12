@@ -120,6 +120,26 @@ namespace
                                std::data(r));
   }
 
+  // Zero-copy read-only numpy view over a SharedCoeffs buffer, kept alive by a
+  // py::capsule owning a shared_ptr copy so it remains valid across subsequent
+  // DB calls, clear(), and finalize().
+  py::array_t<double> to_numpy_shared(const utils::SharedCoeffs& sc)
+  {
+    if (sc.empty())
+      return py::array_t<double>(0);
+    auto* holder = new utils::SharedCoeffs::owner_type(sc.owner());
+    py::capsule base(holder, [](void* p) {
+      delete static_cast<utils::SharedCoeffs::owner_type*>(p);
+    });
+    py::array_t<double> arr(
+        {static_cast<py::ssize_t>(sc.size())},
+        {static_cast<py::ssize_t>(sizeof(double))},
+        sc.data(),
+        base);
+    arr.attr("flags").attr("writeable") = false;
+    return arr;
+  }
+
   // __str__ from a type's C++ operator<<.
   template <typename T>
   std::string to_str(const T& x)
@@ -434,7 +454,7 @@ PYBIND11_MODULE(u3lib, m)
       .def("print", [](const U3U2_t& o) { o.print(); }, "Print formatted coefficients.")
       .def("__str__", &to_str<U3U2_t>);
 
-  using U3SO3_t = u3::U3SO3<u3::coeffs_t>;
+  using U3SO3_t = u3::U3SO3<utils::SharedCoeffs>;
   py::class_<U3SO3_t>(m, "U3SO3")
       .def("size", &U3SO3_t::size)
       .def("empty", &U3SO3_t::empty)
@@ -448,11 +468,11 @@ PYBIND11_MODULE(u3lib, m)
            },
            "kappaA"_a, "kappaB"_a, "kappaC"_a, "rho"_a)
       .def("__getitem__", [](const U3SO3_t& o, size_t i) { return o[i]; })
-      .def("data", [](const U3SO3_t& o) { return to_numpy(o.data()); })
+      .def("data", [](const U3SO3_t& o) { return to_numpy_shared(o.data()); })
       .def("print", [](const U3SO3_t& o) { o.print(); }, "Print formatted coefficients.")
       .def("__str__", &to_str<U3SO3_t>);
 
-  using U3U6_t = u3::U3U6<u3::coeffs_t>;
+  using U3U6_t = u3::U3U6<utils::SharedCoeffs>;
   py::class_<U3U6_t>(m, "U3U6")
       .def("size", &U3U6_t::size)
       .def("empty", &U3U6_t::empty)
@@ -465,11 +485,11 @@ PYBIND11_MODULE(u3lib, m)
               size_t rhoA_BC) { return o(rhoAB, rhoAB_C, rhoBC, rhoA_BC); },
            "rhoAB"_a, "rhoAB_C"_a, "rhoBC"_a, "rhoA_BC"_a)
       .def("__getitem__", [](const U3U6_t& o, size_t i) { return o[i]; })
-      .def("data", [](const U3U6_t& o) { return to_numpy(o.data()); })
+      .def("data", [](const U3U6_t& o) { return to_numpy_shared(o.data()); })
       .def("print", [](const U3U6_t& o) { o.print(); }, "Print formatted coefficients.")
       .def("__str__", &to_str<U3U6_t>);
 
-  using U3Z6_t = u3::U3Z6<u3::coeffs_t>;
+  using U3Z6_t = u3::U3Z6<utils::SharedCoeffs>;
   py::class_<U3Z6_t>(m, "U3Z6")
       .def("size", &U3Z6_t::size)
       .def("empty", &U3Z6_t::empty)
@@ -482,11 +502,11 @@ PYBIND11_MODULE(u3lib, m)
               size_t rhoAC_B) { return o(rhoAB, rhoAB_C, rhoAC, rhoAC_B); },
            "rhoAB"_a, "rhoAB_C"_a, "rhoAC"_a, "rhoAC_B"_a)
       .def("__getitem__", [](const U3Z6_t& o, size_t i) { return o[i]; })
-      .def("data", [](const U3Z6_t& o) { return to_numpy(o.data()); })
+      .def("data", [](const U3Z6_t& o) { return to_numpy_shared(o.data()); })
       .def("print", [](const U3Z6_t& o) { o.print(); }, "Print formatted coefficients.")
       .def("__str__", &to_str<U3Z6_t>);
 
-  using U3U9_t = u3::U3U9<u3::coeffs_t>;
+  using U3U9_t = u3::U3U9<utils::SharedCoeffs>;
   py::class_<U3U9_t>(m, "U3U9")
       .def("size", &U3U9_t::size)
       .def("empty", &U3U9_t::empty)
@@ -503,7 +523,7 @@ PYBIND11_MODULE(u3lib, m)
            },
            "rhoAC"_a, "rhoBD"_a, "rhoABCD"_a, "rhoAB"_a, "rhoCD"_a, "rhoACBD"_a)
       .def("__getitem__", [](const U3U9_t& o, size_t i) { return o[i]; })
-      .def("data", [](const U3U9_t& o) { return to_numpy(o.data()); })
+      .def("data", [](const U3U9_t& o) { return to_numpy_shared(o.data()); })
       .def("print", [](const U3U9_t& o) { o.print(); }, "Print formatted coefficients.")
       .def("__str__", &to_str<U3U9_t>);
 
@@ -556,7 +576,8 @@ PYBIND11_MODULE(u3lib, m)
           [](u3::WigU3SO3_db& db, int lam1, int mu1, int l1, int lam2, int mu2,
              int l2, int lam3, int mu3, int l3) {
             require_init();
-            return to_numpy(db.get(lam1, mu1, l1, lam2, mu2, l2, lam3, mu3, l3));
+            return to_numpy_shared(
+                db.get(lam1, mu1, l1, lam2, mu2, l2, lam3, mu3, l3));
           },
           "lam1"_a, "mu1"_a, "l1"_a, "lam2"_a, "mu2"_a, "l2"_a, "lam3"_a,
           "mu3"_a, "l3"_a, "Coefficients as a flat numpy array.")
@@ -612,8 +633,8 @@ PYBIND11_MODULE(u3lib, m)
         "The global U(3) Z-coefficient database (singleton).");
 
   // ---- U(3) 9-(lambda,mu) recoupling coefficients (U3U9) -------------------
-  //  The C++ get_U3U9 returns a view (std::span) into a scratch buffer; we copy
-  //  it into an owning U3U9 so the Python object stays valid across DB calls.
+  //  get_U3U9 returns a zero-copy SharedCoeffs-backed U3U9 view that owns a
+  //  shared_ptr to the cached buffer and stays valid across DB calls and clear().
   py::class_<u3::U3U9_db, std::unique_ptr<u3::U3U9_db, py::nodelete>>(
       m, "U3U9_db")
       .def(
@@ -624,20 +645,14 @@ PYBIND11_MODULE(u3lib, m)
              const u3::irrep& u3ABCD, int rhoACmax, int rhoBDmax, int rhoABCDmax,
              int rhoABmax, int rhoCDmax, int rhoACBDmax) {
             require_init();
-            auto src =
-                db.get_U3U9(u3A, u3B, u3C, u3D, u3AB, u3CD, u3AC, u3BD, u3ABCD,
-                            rhoACmax, rhoBDmax, rhoABCDmax, rhoABmax, rhoCDmax,
-                            rhoACBDmax);
-            // Copy the (possibly span-backed) buffer into an owning container.
-            u3::coeffs_t buf(src.data().begin(), src.data().end());
-            return U3U9_t(std::move(buf), src.rhoACmax(), src.rhoBDmax(),
-                          src.rhoABCDmax(), src.rhoABmax(), src.rhoCDmax(),
-                          src.rhoACBDmax());
+            return db.get_U3U9(u3A, u3B, u3C, u3D, u3AB, u3CD, u3AC, u3BD,
+                               u3ABCD, rhoACmax, rhoBDmax, rhoABCDmax, rhoABmax,
+                               rhoCDmax, rhoACBDmax);
           },
           "u3A"_a, "u3B"_a, "u3C"_a, "u3D"_a, "u3AB"_a, "u3CD"_a, "u3AC"_a,
           "u3BD"_a, "u3ABCD"_a, "rhoACmax"_a, "rhoBDmax"_a, "rhoABCDmax"_a,
           "rhoABmax"_a, "rhoCDmax"_a, "rhoACBDmax"_a,
-          "Structured U3U9 recoupling object (owning copy).");
+          "Structured U3U9 recoupling object (zero-copy shared view).");
   m.def("u3u9db", &u3::u3u9db, py::return_value_policy::reference,
         "The global U(3) 9-(lambda,mu) coefficient database (singleton).");
 }

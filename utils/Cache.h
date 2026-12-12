@@ -18,6 +18,7 @@
 //#define UTILS_CACHE_USE_FLATMAP
 
 #if defined  UTILS_CACHE_USE_CONCURRENT_FLATMAP
+#include <boost/version.hpp>
 #include <boost/unordered/concurrent_flat_map.hpp>
 #elif defined UTILS_CACHE_USE_FLATMAP
 #include <boost/unordered/unordered_flat_map.hpp>
@@ -74,14 +75,18 @@ namespace utils
 #endif
 
 #if defined UTILS_CACHE_USE_CONCURRENT_FLATMAP
-      auto visited = map_.visit(key, std::forward<Acc>(acc));
+      auto acc_ref = [&acc](const auto& elem) { acc(elem); };
+      auto visited = map_.cvisit(key, acc_ref);
 
       if (visited == 0)
       {
         auto value = std::forward<Prod>(prod)(key);
-
-        map_.emplace(key, std::move(value));
-        map_.visit(key, std::forward<Acc>(acc));
+#if BOOST_VERSION >= 108400
+        map_.try_emplace_and_cvisit(key, std::move(value), acc_ref, acc_ref);
+#else
+        if (map_.try_emplace_or_cvisit(key, value, acc_ref))
+          acc_ref(std::pair<const Key&, const Value&>(key, value));
+#endif
       }
 #elif defined UTILS_CACHE_USE_FLATMAP
       auto iter = map_.find(key);

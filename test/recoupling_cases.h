@@ -526,5 +526,139 @@ namespace test
                 require(r2.size() == 1 && r2[0] == u3::irrep(3, 2) && m2[0] == 1,
                         "u3::decomposition right scalar");
               });
+
+    suite.run("U9 zero-copy SharedCoeffs: simultaneous live handles and clear() safety",
+              [&]
+              {
+                u3::irrep z(0, 0), f(1, 1), a(1, 1), b(2, 1), c(1, 2), d(1, 0);
+                // Non-const handles ensure operator[] and operator() resolve to
+                // const overloads via C++20 requires constraints on U3U9<SharedCoeffs>.
+                auto u1 = u3::u3u9db().get_U3U9(
+                    f, f, f, f, f, f, f, f, f, 2, 2, 2, 2, 2, 2);
+                require(u1.size() == 64 && !u1.empty(), "U9 handle u1 size");
+                const double* ptr1 = u1.data().data();
+                std::span<const double> sp1 = u1.data();
+                require(sp1.size() == 64 && sp1.data() == ptr1,
+                        "SharedCoeffs implicit std::span conversion");
+                std::vector<double> snap1(u1.data().begin(), u1.data().end());
+
+                // Fetch a second distinct block, its transpose, and a two-zero block
+                // on the same thread while u1 remains live.
+                int rAB = u3::Rho(a, b, b), rCD = u3::Rho(c, d, b),
+                    rABCD = u3::Rho(b, b, a), rAC = u3::Rho(a, c, b),
+                    rBD = u3::Rho(b, d, b), rACBD = u3::Rho(b, b, a);
+                auto u2 = u3::u3u9db().get_U3U9(
+                    a, b, c, d, b, b, b, b, a, rAC, rBD, rABCD, rAB, rCD, rACBD);
+                auto u2_tr = u3::u3u9db().get_U3U9(
+                    a, c, b, d, b, b, b, b, a, rAB, rCD, rACBD, rAC, rBD, rABCD);
+                auto u3_z = u3::u3u9db().get_U3U9(
+                    z, f, f, z, f, f, f, f, f, 1, 1, 2, 1, 1, 2);
+                std::vector<double> snap2(u2.data().begin(), u2.data().end());
+                std::vector<double> snap2_tr(u2_tr.data().begin(), u2_tr.data().end());
+                std::vector<double> snap3(u3_z.data().begin(), u3_z.data().end());
+
+                // Verify u1 was not overwritten by subsequent lookups.
+                for (size_t i = 0; i < snap1.size(); ++i)
+                  near(u1[i], snap1[i], "u1 intact after subsequent U9 lookups");
+                near(u1(1, 0, 1, 0, 1, 0),
+                     snap1[((((1 * 2 + 0) * 2 + 1) * 2 + 0) * 2 + 1) * 2 + 0],
+                     "non-const u1(...) matches snapshot");
+#ifdef U3LIB_ENABLE_U3U9_CACHE
+                auto u1_hit = u3::u3u9db().get_U3U9(
+                    f, f, f, f, f, f, f, f, f, 2, 2, 2, 2, 2, 2);
+                require(u1_hit.data().data() == ptr1,
+                        "U9 cache hit returns zero-copy shared buffer");
+#endif
+                // Verify transpose symmetry directly across two live handles.
+                for (int id = 0; id < rAC; ++id)
+                  for (int ie = 0; ie < rBD; ++ie)
+                    for (int ic = 0; ic < rABCD; ++ic)
+                      for (int ia = 0; ia < rAB; ++ia)
+                        for (int ib = 0; ib < rCD; ++ib)
+                          for (int iff = 0; iff < rACBD; ++iff)
+                            near(u2(id, ie, ic, ia, ib, iff),
+                                 u2_tr(ia, ib, iff, id, ie, ic),
+                                 "Simultaneous live U9 transpose handles");
+
+                // Clear the cache and verify all live handles remain valid.
+                u3::u3u9db().clear();
+                for (size_t i = 0; i < snap1.size(); ++i)
+                  near(u1[i], snap1[i], "u1 survives u3u9db().clear()");
+                for (size_t i = 0; i < snap2.size(); ++i)
+                  near(u2[i], snap2[i], "u2 survives u3u9db().clear()");
+                for (size_t i = 0; i < snap2_tr.size(); ++i)
+                  near(u2_tr[i], snap2_tr[i], "u2_tr survives u3u9db().clear()");
+                for (size_t i = 0; i < snap3.size(); ++i)
+                  near(u3_z[i], snap3[i], "two-zero u3_z survives u3u9db().clear()");
+              });
+
+    suite.run("U6/Z6 zero-copy SharedCoeffs: simultaneous live handles and clear() safety",
+              [&]
+              {
+                u3::irrep z(0, 0), f(1, 1), b(2, 1), c(1, 2), g(2, 2);
+                // Non-const handles test C++20 requires constraints on U3U6/U3Z6<SharedCoeffs>.
+                auto u1 = u3::u3u6db().get_U3U6(f, f, f, f, f, 2, 2, f, 2, 2);
+                auto z1 = u3::u3z6db().get_U3Z6(f, f, f, f, f, 2, 2, f, 2, 2);
+                require(u1.size() == 16 && !u1.empty(), "U6 handle u1 size");
+                require(z1.size() == 16 && !z1.empty(), "Z6 handle z1 size");
+                const double* u1_ptr = u1.data().data();
+                const double* z1_ptr = z1.data().data();
+                std::span<const double> usp = u1.data();
+                std::span<const double> zsp = z1.data();
+                require(usp.size() == 16 && usp.data() == u1_ptr,
+                        "U6 SharedCoeffs implicit std::span");
+                require(zsp.size() == 16 && zsp.data() == z1_ptr,
+                        "Z6 SharedCoeffs implicit std::span");
+
+                // Legacy value conversions (used by SAM get_u3phi / vector callers).
+                std::vector<double> u1_snap = u3::u3u6db().get(f, f, f, f, f, 2, 2, f, 2, 2);
+                std::vector<double> z1_snap = u3::u3z6db().get(f, f, f, f, f, 2, 2, f, 2, 2);
+                u3::U3U6<u3::coeffs_t> u1_owned = u1;
+                u3::U3Z6<u3::coeffs_t> z1_owned = z1;
+                require(u1_owned.size() == 16 && z1_owned.size() == 16,
+                        "U3U6/U3Z6<SharedCoeffs> -> <coeffs_t>");
+
+                // Fetch reversed U6, Phi (A=0) Z6, and single-zero blocks while u1/z1 stay live.
+                int rAB = u3::Rho(b, f, g), rABC = u3::Rho(g, c, f),
+                    rBC = u3::Rho(f, c, f), rABCr = u3::Rho(b, f, f);
+                auto u2 = u3::u3u6db().get_U3U6(b, f, f, c, g, rAB, rABC, f, rBC, rABCr);
+                auto z_phi = u3::u3z6db().get_U3Z6(f, z, f, f, f, 1, 2, f, 1, 2);
+                auto u_zero = u3::u3u6db().get_U3U6(z, f, f, f, f, 1, 2, f, 2, 1);
+                std::vector<double> u2_snap(u2.data().begin(), u2.data().end());
+                std::vector<double> phi_snap(z_phi.data().begin(), z_phi.data().end());
+                std::vector<double> uz_snap(u_zero.data().begin(), u_zero.data().end());
+
+                for (size_t i = 0; i < 16; ++i)
+                {
+                  near(u1[i], u1_snap[i], "u1 intact after subsequent U6/Z6 lookups");
+                  near(z1[i], z1_snap[i], "z1 intact after subsequent U6/Z6 lookups");
+                }
+                near(u1(1, 0, 1, 0), u1_owned(1, 0, 1, 0), "non-const u1(...)");
+                near(z1(1, 0, 1, 0), z1_owned(1, 0, 1, 0), "non-const z1(...)");
+#ifdef U3LIB_ENABLE_U3U6_CACHE
+                auto u1_hit = u3::u3u6db().get_U3U6(f, f, f, f, f, 2, 2, f, 2, 2);
+                require(u1_hit.data().data() == u1_ptr,
+                        "U6 cache hit returns zero-copy shared buffer");
+#endif
+#ifdef U3LIB_ENABLE_U3Z6_CACHE
+                auto z1_hit = u3::u3z6db().get_U3Z6(f, f, f, f, f, 2, 2, f, 2, 2);
+                require(z1_hit.data().data() == z1_ptr,
+                        "Z6 cache hit returns zero-copy shared buffer");
+#endif
+                // Clear both caches and verify all live handles survive intact.
+                u3::u3u6db().clear();
+                u3::u3z6db().clear();
+                for (size_t i = 0; i < 16; ++i)
+                {
+                  near(u1[i], u1_snap[i], "u1 survives clear()");
+                  near(z1[i], z1_snap[i], "z1 survives clear()");
+                }
+                for (size_t i = 0; i < u2_snap.size(); ++i)
+                  near(u2[i], u2_snap[i], "u2 survives clear()");
+                for (size_t i = 0; i < phi_snap.size(); ++i)
+                  near(z_phi[i], phi_snap[i], "z_phi survives clear()");
+                for (size_t i = 0; i < uz_snap.size(); ++i)
+                  near(u_zero[i], uz_snap[i], "u_zero survives clear()");
+              });
   }
 } // namespace test

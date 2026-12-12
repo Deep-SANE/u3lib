@@ -5,6 +5,8 @@
 #include <cmath>
 #include <iostream>
 #include <map>
+#include <memory>
+#include <span>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -23,6 +25,7 @@
 
 #include <Cache.h>
 #include <Int.h>
+#include <SharedCoeffs.h>
 #include <so3Coeffs/SO3_CGC.h>
 
 namespace u3
@@ -364,7 +367,7 @@ namespace u3
 
     // Remap canonical multiplicity-1 WigU3SO3 block back to (dstA, dstB, dstC)
     // using the single constant scale factor and axis permutation of inv(op).
-    inline coeffs_t remap_wigu3so3_m1(const coeffs_t& src, const u3::irrep& cA,
+    inline coeffs_t remap_wigu3so3_m1(std::span<const double> src, const u3::irrep& cA,
                                       int cLA, size_t cKA, const u3::irrep& cB,
                                       int cLB, size_t cKB, const u3::irrep& cC,
                                       int cLC, size_t cKC, int op)
@@ -400,8 +403,10 @@ namespace u3
               phi3(curA, curB, curC) *
               sign_pow(curB.lam() + curB.mu() + curC.lam() + curC.mu() +
                        curLA + curLB - curLC) *
-              std::sqrt(static_cast<double>(curB.dim() * (2 * curLC + 1)) /
-                        static_cast<double>(curC.dim() * (2 * curLB + 1)));
+              std::sqrt((static_cast<double>(curB.dim()) *
+                         static_cast<double>(2 * curLC + 1)) /
+                        (static_cast<double>(curC.dim()) *
+                         static_cast<double>(2 * curLB + 1)));
           std::swap(curK[1], curK[2]);
           std::swap(perm[1], perm[2]);
         }
@@ -596,54 +601,18 @@ namespace u3
     using key_type = std::pair<uint64_t, uint8_t>;
 
     using value_type = coeffs_t;
+    using cached_type = std::shared_ptr<const value_type>;
+    using return_type = utils::SharedCoeffs;
 
 #ifdef U3LIB_ENABLE_WIGU3SO3_CACHE
-    utils::Cache<key_type, value_type> cache_;
+    utils::Cache<key_type, cached_type> cache_;
 #endif
-
-    inline static value_type* p_result_ = nullptr;
-#pragma omp threadprivate(p_result_)
 
   public:
-    static void initialize()
-    {
-      assert(p_result_ == nullptr);
-      p_result_ = new value_type;
-    }
-
-    static void finalize()
-    {
-      assert(p_result_ != nullptr);
-      delete p_result_;
-      p_result_ = nullptr;
-    }
-
-    static void initialize_thread()
-    {
-#ifdef USE_OPENMP
-      if (omp_get_thread_num() == 0)
-      {
-        assert(p_result_ != nullptr);
-      }
-      else
-      {
-        assert(p_result_ == nullptr);
-        p_result_ = new value_type;
-      }
-#endif
-    }
-
-    static void finalize_thread()
-    {
-#ifdef USE_OPENMP
-      if (omp_get_thread_num() != 0)
-      {
-        assert(p_result_ != nullptr);
-        delete p_result_;
-        p_result_ = nullptr;
-      }
-#endif
-    }
+    static void initialize() { }
+    static void finalize() { }
+    static void initialize_thread() { }
+    static void finalize_thread() { }
 
   private:
     // This class is a singleton, and cannot be instantiated directly:
@@ -652,9 +621,9 @@ namespace u3
     WigU3SO3_db& operator=(const WigU3SO3_db&) = delete;
 
     // generate Wigner U3->SO(3) coefficients for specific l1, l2, l3
-    static value_type compute(int rhomax, const u3::physicalvector& pA,
-                              const u3::physicalvector& pB,
-                              const u3::physicalvector& pC)
+    static cached_type compute(int rhomax, const u3::physicalvector& pA,
+                               const u3::physicalvector& pB,
+                               const u3::physicalvector& pC)
     {
 #ifdef TIME_WIGU3SO3
       static std::chrono::duration<double> wigu3so3_time(0);
@@ -729,12 +698,12 @@ namespace u3
       }
 #endif
 
-      return coeffs.data();
+      return std::make_shared<const value_type>(coeffs.data());
     }
 
   public:
-    U3SO3<value_type> get_U3SO3(int lam1, int mu1, int l1, int lam2,
-                                int mu2, int l2, int lam3, int mu3, int l3)
+    U3SO3<return_type> get_U3SO3(int lam1, int mu1, int l1, int lam2,
+                                 int mu2, int l2, int lam3, int mu3, int l3)
     {
       // normalized irreps:
       u3::irrep u3a(lam1, mu1), u3b(lam2, mu2), u3c(lam3, mu3);
@@ -745,7 +714,7 @@ namespace u3
           (pC.kappa() == 0) || (u2::mult(l1, l2, l3) == 0))
         return {};
 
-      value_type res = get(lam1, mu1, l1, lam2, mu2, l2, lam3, mu3, l3);
+      return_type res = get(lam1, mu1, l1, lam2, mu2, l2, lam3, mu3, l3);
       return {std::move(res),
               static_cast<size_t>(pA.kappa()),
               static_cast<size_t>(pB.kappa()),
@@ -753,8 +722,8 @@ namespace u3
               static_cast<size_t>(rhomax)};
     }
 
-    value_type get(int lam1, int mu1, int l1, int lam2,
-                   int mu2, int l2, int lam3, int mu3, int l3)
+    return_type get(int lam1, int mu1, int l1, int lam2,
+                    int mu2, int l2, int lam3, int mu3, int l3)
     {
       // normalized irreps:
       u3::irrep u3a(lam1, mu1), u3b(lam2, mu2), u3c(lam3, mu3);
@@ -769,11 +738,11 @@ namespace u3
       {
         value_type analytic;
         if (detail::try_analytic_wigu3so3(pA, pB, pC, rhomax, analytic))
-          return analytic;
+          return return_type(std::move(analytic));
       }
 
       auto compute_miss = [this, rhomax, &u3a, &u3b, &u3c, l1, l2, l3, &pA,
-                           &pB, &pC]() -> value_type
+                           &pB, &pC]() -> cached_type
       {
         if (rhomax == 1)
         {
@@ -781,22 +750,22 @@ namespace u3
               detail::canonicalize_wigu3so3_m1(u3a, l1, u3b, l2, u3c, l3);
           if (ch.op != 0)
           {
-            value_type src = get(ch.cA.lam(), ch.cA.mu(), ch.cLA, ch.cB.lam(),
-                                 ch.cB.mu(), ch.cLB, ch.cC.lam(), ch.cC.mu(),
-                                 ch.cLC);
+            return_type src = get(ch.cA.lam(), ch.cA.mu(), ch.cLA, ch.cB.lam(),
+                                  ch.cB.mu(), ch.cLB, ch.cC.lam(), ch.cC.mu(),
+                                  ch.cLC);
             const u3::physicalvector cpA(ch.cA, ch.cLA);
             const u3::physicalvector cpB(ch.cB, ch.cLB);
             const u3::physicalvector cpC(ch.cC, ch.cLC);
-            return detail::remap_wigu3so3_m1(
-                src, ch.cA, ch.cLA, static_cast<size_t>(cpA.kappa()), ch.cB,
-                ch.cLB, static_cast<size_t>(cpB.kappa()), ch.cC, ch.cLC,
-                static_cast<size_t>(cpC.kappa()), ch.op);
+            return std::make_shared<const value_type>(
+                detail::remap_wigu3so3_m1(
+                    src, ch.cA, ch.cLA, static_cast<size_t>(cpA.kappa()), ch.cB,
+                    ch.cLB, static_cast<size_t>(cpB.kappa()), ch.cC, ch.cLC,
+                    static_cast<size_t>(cpC.kappa()), ch.op));
           }
         }
         return compute(rhomax, pA, pB, pC);
       };
 
-      value_type res;
 #ifdef U3LIB_ENABLE_WIGU3SO3_CACHE
       std::array<utils::UInt8, 9> safe_key = {lam1, mu1,  l1,  lam2, mu2,
                                                   l2,   lam3, mu3, l3};
@@ -808,21 +777,23 @@ namespace u3
         (uint64_t(safe_key[6]) << 8) | uint64_t(safe_key[7]);
 
       key_type key = {key_1, safe_key[8]};
+      cached_type ptr;
       auto producer = [&compute_miss](key_type) { return compute_miss(); };
-      auto accessor = [&res](const auto& element) { res = element.second; };
+      auto accessor = [&ptr](const auto& element) { ptr = element.second; };
 
       cache_.visit(key, producer, accessor);
+      return return_type(std::move(ptr));
 #else
-      res = compute_miss();
+      return return_type(compute_miss());
 #endif
-
-      return res;
     }
 
     friend WigU3SO3_db& wigU3SO3db();
 
 #ifdef U3LIB_ENABLE_WIGU3SO3_CACHE
     void clear() { cache_.clear(); }
+#else
+    void clear() { }
 #endif
   };
 

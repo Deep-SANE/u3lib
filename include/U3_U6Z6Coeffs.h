@@ -7,6 +7,7 @@
 #include <string>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -22,6 +23,7 @@
 
 #include <Cache.h>
 #include <Int.h>
+#include <SharedCoeffs.h>
 #include <so3Coeffs/SO3_CGC.h>
 #include <so3Coeffs/SO3_Racah.h>
 
@@ -371,54 +373,18 @@ namespace u3
     // using key_type = std::array<uint8_t, 12>;
     using key_type = std::pair<uint64_t, uint32_t>;
     using value_type = coeffs_t;
+    using cached_type = std::shared_ptr<const value_type>;
+    using return_type = utils::SharedCoeffs;
 
 #ifdef U3LIB_ENABLE_U3U6_CACHE
-    utils::Cache<key_type, value_type> cache_;
+    utils::Cache<key_type, cached_type> cache_;
 #endif
-
-    inline static value_type* p_result_ = nullptr;
-#pragma omp threadprivate(p_result_)
 
   public:
-    static void initialize()
-    {
-      assert(p_result_ == nullptr);
-      p_result_ = new value_type;
-    }
-
-    static void finalize()
-    {
-      assert(p_result_ != nullptr);
-      delete p_result_;
-      p_result_ = nullptr;
-    }
-
-    static void initialize_thread()
-    {
-#ifdef USE_OPENMP
-      if (omp_get_thread_num() == 0)
-      {
-        assert(p_result_ != nullptr);
-      }
-      else
-      {
-        assert(p_result_ == nullptr);
-        p_result_ = new value_type;
-      }
-#endif
-    }
-
-    static void finalize_thread()
-    {
-#ifdef USE_OPENMP
-      if (omp_get_thread_num() != 0)
-      {
-        assert(p_result_ != nullptr);
-        delete p_result_;
-        p_result_ = nullptr;
-      }
-#endif
-    }
+    static void initialize() { }
+    static void finalize() { }
+    static void initialize_thread() { }
+    static void finalize_thread() { }
 
   private:
     // This class is a singleton, and cannot be instantiated directly:
@@ -426,7 +392,7 @@ namespace u3
     U3U6_db(const U3U6_db&) = delete;
     U3U6_db& operator=(const U3U6_db&) = delete;
 
-    static value_type compute(
+    static cached_type compute(
       const u3::irrep& u3A, const u3::irrep& u3B, 
       const u3::irrep& u3ABC, const u3::irrep& u3C,
       const u3::irrep& u3AB, int rhoABmax, int rhoAB_Cmax,
@@ -434,14 +400,15 @@ namespace u3
     {
       // U6 fetches WigU3U2 tables directly and never reads the Gelfand bases.
       static const std::vector<u3::gelfand> empty_g;
-      return U6(u3A, empty_g, u3B, empty_g, u3ABC, empty_g, u3C, empty_g,
-                u3AB, empty_g, rhoABmax, rhoAB_Cmax,
-                u3BC, empty_g, rhoBCmax, rhoA_BCmax).data();
+      return std::make_shared<const value_type>(
+          U6(u3A, empty_g, u3B, empty_g, u3ABC, empty_g, u3C, empty_g,
+             u3AB, empty_g, rhoABmax, rhoAB_Cmax,
+             u3BC, empty_g, rhoBCmax, rhoA_BCmax).data());
     }
 
   public:
     // pass by references to avoid copies
-    U3U6<value_type> get_U3U6(
+    U3U6<return_type> get_U3U6(
       const u3::irrep& u3A, const u3::irrep& u3B, 
       const u3::irrep& u3ABC, const u3::irrep& u3C,
       const u3::irrep& u3AB, int rhoABmax, int rhoAB_Cmax,
@@ -459,10 +426,10 @@ namespace u3
 
     // pass by values to normalize irreps (defined after U3Z6_db so m > 1
     // reversal can fetch cached interchange matrices Phi = Z6(A=0)).
-    inline value_type get(u3::irrep u3A, u3::irrep u3B, u3::irrep u3ABC,
-                          u3::irrep u3C, u3::irrep u3AB, int rhoABmax,
-                          int rhoAB_Cmax, u3::irrep u3BC, int rhoBCmax,
-                          int rhoA_BCmax);
+    inline return_type get(u3::irrep u3A, u3::irrep u3B, u3::irrep u3ABC,
+                           u3::irrep u3C, u3::irrep u3AB, int rhoABmax,
+                           int rhoAB_Cmax, u3::irrep u3BC, int rhoBCmax,
+                           int rhoA_BCmax);
 
     // TO BE REMOVED IN THE FUTURE:
     value_type get(
@@ -480,14 +447,17 @@ namespace u3
       int rhoABmax = Rho(u3A,u3B,u3AB), rhoAB_Cmax = Rho(u3AB,u3C,u3ABC),
           rhoBCmax = Rho(u3B,u3C,u3BC), rhoA_BCmax = Rho(u3A,u3BC,u3ABC);
 
-      return get(u3A, u3B, u3ABC, u3C, u3AB, rhoABmax, rhoAB_Cmax,
-                 u3BC, rhoBCmax, rhoA_BCmax);
+      auto res = get(u3A, u3B, u3ABC, u3C, u3AB, rhoABmax, rhoAB_Cmax,
+                     u3BC, rhoBCmax, rhoA_BCmax);
+      return value_type(res.begin(), res.end());
     }
   
     friend U3U6_db& u3u6db();
 
 #ifdef U3LIB_ENABLE_U3U6_CACHE
     void clear() { cache_.clear(); }
+#else
+    void clear() { }
 #endif
   };
 
@@ -697,54 +667,18 @@ namespace u3
     // using key_type = std::array<uint8_t, 12>;
     using key_type = std::pair<uint64_t, uint32_t>;
     using value_type = coeffs_t;
+    using cached_type = std::shared_ptr<const value_type>;
+    using return_type = utils::SharedCoeffs;
 
 #ifdef U3LIB_ENABLE_U3Z6_CACHE
-    utils::Cache<key_type, value_type> cache_;
+    utils::Cache<key_type, cached_type> cache_;
 #endif
-
-    inline static value_type* p_result_ = nullptr;
-#pragma omp threadprivate(p_result_)
 
   public:
-    static void initialize()
-    {
-      assert(p_result_ == nullptr);
-      p_result_ = new value_type;
-    }
-
-    static void finalize()
-    {
-      assert(p_result_ != nullptr);
-      delete p_result_;
-      p_result_ = nullptr;
-    }
-
-    static void initialize_thread()
-    {
-#ifdef USE_OPENMP
-      if (omp_get_thread_num() == 0)
-      {
-        assert(p_result_ != nullptr);
-      }
-      else
-      {
-        assert(p_result_ == nullptr);
-        p_result_ = new value_type;
-      }
-#endif
-    }
-
-    static void finalize_thread()
-    {
-#ifdef USE_OPENMP
-      if (omp_get_thread_num() != 0)
-      {
-        assert(p_result_ != nullptr);
-        delete p_result_;
-        p_result_ = nullptr;
-      }
-#endif
-    }
+    static void initialize() { }
+    static void finalize() { }
+    static void initialize_thread() { }
+    static void finalize_thread() { }
 
   private:
     // This class is a singleton, and cannot be instantiated directly:
@@ -752,7 +686,7 @@ namespace u3
     U3Z6_db(const U3Z6_db&) = delete;
     U3Z6_db& operator=(const U3Z6_db&) = delete;
 
-    static value_type compute(
+    static cached_type compute(
       const u3::irrep& u3B, const u3::irrep& u3A, 
       const u3::irrep& u3ABC, const u3::irrep& u3C,
       const u3::irrep& u3AB, int rhoABmax, int rhoAB_Cmax,
@@ -760,14 +694,15 @@ namespace u3
     {
       // Z6 fetches WigU3U2 tables directly and never reads the Gelfand bases.
       static const std::vector<u3::gelfand> empty_g;
-      return Z6(u3B, empty_g, u3A, empty_g, u3ABC, empty_g, u3C, empty_g,
-                u3AB, empty_g, rhoABmax, rhoAB_Cmax,
-                u3AC, empty_g, rhoACmax, rhoAC_Bmax).data();
+      return std::make_shared<const value_type>(
+          Z6(u3B, empty_g, u3A, empty_g, u3ABC, empty_g, u3C, empty_g,
+             u3AB, empty_g, rhoABmax, rhoAB_Cmax,
+             u3AC, empty_g, rhoACmax, rhoAC_Bmax).data());
     }
 
   public:
     // pass by references to avoid copies
-    U3Z6<value_type> get_U3Z6(
+    U3Z6<return_type> get_U3Z6(
       const u3::irrep& u3B, const u3::irrep& u3A, 
       const u3::irrep& u3ABC, const u3::irrep& u3C,
       const u3::irrep& u3AB, int rhoABmax, int rhoAB_Cmax,
@@ -784,9 +719,9 @@ namespace u3
     }
 
     // pass by values to normalize irreps
-    value_type get(u3::irrep u3B, u3::irrep u3A, u3::irrep u3ABC, u3::irrep u3C,
-                   u3::irrep u3AB, int rhoABmax, int rhoAB_Cmax,
-                   u3::irrep u3AC, int rhoACmax, int rhoAC_Bmax)
+    return_type get(u3::irrep u3B, u3::irrep u3A, u3::irrep u3ABC, u3::irrep u3C,
+                    u3::irrep u3AB, int rhoABmax, int rhoAB_Cmax,
+                    u3::irrep u3AC, int rhoACmax, int rhoAC_Bmax)
     {
       if (rhoABmax == 0 || rhoAB_Cmax == 0 || rhoACmax == 0 || rhoAC_Bmax == 0)
         return {};
@@ -805,49 +740,52 @@ namespace u3
 
       // Single-zero analytical closed forms (all except A=0 with m > 1, which
       // is the interchange matrix Phi(B, C; ABC) itself).
+      if (detail::is_scalar(u3B) || detail::is_scalar(u3C) ||
+          detail::is_scalar(u3A) || detail::is_scalar(u3AB) ||
+          detail::is_scalar(u3AC) || detail::is_scalar(u3ABC))
       {
         U3Z6<coeffs_t> Z_zero(rhoABmax, rhoAB_Cmax, rhoACmax, rhoAC_Bmax);
         if (detail::try_u3z6_zero(u3B, u3A, u3ABC, u3C, u3AB, rhoABmax,
                                   rhoAB_Cmax, u3AC, rhoACmax, rhoAC_Bmax,
                                   Z_zero))
-          return std::move(Z_zero.data());
+          return return_type(value_type(Z_zero.data()));
       }
 
       // Unify Z6 into U6 for all non-scalar A (valid for all multiplicities):
       //   Z6(B,A,ABC,C;AB,AC) = Phi(A,B;AB) * U6(B,A,ABC,C;AB,AC) * Phi(B,AC;ABC).
-      // For m=1 on (AB, AC_B), just sign-flip U6 directly (zero Z6 cache entry).
+      // For m=1 on (AB, AC_B), return U6 directly (zero-copy when sgn > 0) or negated.
       // For m > 1 on AB or AC_B, compute from U6 + Phi on miss and cache the
-      // transformed block so repeated cache hits avoid Phi lookups/contractions.
+      // transformed block so repeated cache hits are O(1) zero-copy.
       if (!detail::is_scalar(u3A))
       {
         if (rhoABmax == 1 && rhoAC_Bmax == 1)
         {
-          auto u6_vec = u3u6db().get(u3B, u3A, u3ABC, u3C, u3AB, rhoABmax,
-                                     rhoAB_Cmax, u3AC, rhoACmax, rhoAC_Bmax);
+          auto u6_sc = u3u6db().get(u3B, u3A, u3ABC, u3C, u3AB, rhoABmax,
+                                    rhoAB_Cmax, u3AC, rhoACmax, rhoAC_Bmax);
           const double sgn =
               detail::phi3(u3A, u3B, u3AB) * detail::phi3(u3B, u3AC, u3ABC);
-          if (sgn < 0.0)
-          {
-            for (double& v : u6_vec) v = -v;
-          }
-          return u6_vec;
+          if (sgn >= 0.0)
+            return u6_sc;
+          value_type neg(u6_sc.size());
+          for (size_t i = 0; i < u6_sc.size(); ++i) neg[i] = -u6_sc[i];
+          return return_type(std::move(neg));
         }
-        auto compute_from_u6 = [&]() -> value_type
+        auto compute_from_u6 = [&]() -> cached_type
         {
-          auto u6_vec = u3u6db().get(u3B, u3A, u3ABC, u3C, u3AB, rhoABmax,
-                                     rhoAB_Cmax, u3AC, rhoACmax, rhoAC_Bmax);
+          auto u6_sc = u3u6db().get(u3B, u3A, u3ABC, u3C, u3AB, rhoABmax,
+                                    rhoAB_Cmax, u3AC, rhoACmax, rhoAC_Bmax);
           const U3U6<std::span<const double>> u6(
-              u6_vec, static_cast<size_t>(rhoABmax),
+              u6_sc, static_cast<size_t>(rhoABmax),
               static_cast<size_t>(rhoAB_Cmax), static_cast<size_t>(rhoACmax),
               static_cast<size_t>(rhoAC_Bmax));
           const u3::irrep z3(0, 0);
-          value_type pAB_vec =
+          return_type pAB_sc =
               (rhoABmax == 1)
-                  ? value_type{detail::phi3(u3A, u3B, u3AB)}
+                  ? return_type(value_type{detail::phi3(u3A, u3B, u3AB)})
                   : get(u3A, z3, u3AB, u3B, u3A, 1, rhoABmax, u3B, 1, rhoABmax);
-          value_type pBAC_vec =
+          return_type pBAC_sc =
               (rhoAC_Bmax == 1)
-                  ? value_type{detail::phi3(u3B, u3AC, u3ABC)}
+                  ? return_type(value_type{detail::phi3(u3B, u3AC, u3ABC)})
                   : get(u3B, z3, u3ABC, u3AC, u3B, 1, rhoAC_Bmax, u3AC, 1,
                         rhoAC_Bmax);
 
@@ -861,15 +799,15 @@ namespace u3
                   for (int ap = 0; ap < rhoABmax; ++ap)
                   {
                     const double pa =
-                        pAB_vec[static_cast<size_t>(a) * rhoABmax + ap];
+                        pAB_sc[static_cast<size_t>(a) * rhoABmax + ap];
                     if (pa == 0.0) continue;
                     for (int dp = 0; dp < rhoAC_Bmax; ++dp)
                       val += pa * u6(ap, b, c, dp) *
-                             pBAC_vec[static_cast<size_t>(dp) * rhoAC_Bmax + d];
+                             pBAC_sc[static_cast<size_t>(dp) * rhoAC_Bmax + d];
                   }
                   out(a, b, c, d) = (std::fabs(val) < 1e-14) ? 0.0 : val;
                 }
-          return std::move(out.data());
+          return std::make_shared<const value_type>(out.data());
         };
 
 #ifdef U3LIB_ENABLE_U3Z6_CACHE
@@ -886,14 +824,14 @@ namespace u3
             (uint32_t(sk[8]) << 24) | (uint32_t(sk[9]) << 16) |
             (uint32_t(sk[10]) << 8) | uint32_t(sk[11]);
         key_type key = {k1, k2};
-        value_type res;
+        cached_type ptr;
         auto producer = [&compute_from_u6](key_type)
         { return compute_from_u6(); };
-        auto accessor = [&res](const auto& element) { res = element.second; };
+        auto accessor = [&ptr](const auto& element) { ptr = element.second; };
         cache_.visit(key, producer, accessor);
-        return res;
+        return return_type(std::move(ptr));
 #else
-        return compute_from_u6();
+        return return_type(compute_from_u6());
 #endif
       }
 
@@ -926,19 +864,20 @@ namespace u3
         return compute(B_c, u3A, u3ABC, C_c, B_c, 1, m, C_c, 1, m);
       };
 
-      value_type res;
-      auto accessor = [&res](const auto& element) { res = element.second; };
+      cached_type ptr;
+      auto accessor = [&ptr](const auto& element) { ptr = element.second; };
       cache_.visit(key, producer, accessor);
 #else
-      value_type res = compute(B_c, u3A, u3ABC, C_c, B_c, 1, m, C_c, 1, m);
+      cached_type ptr = compute(B_c, u3A, u3ABC, C_c, B_c, 1, m, C_c, 1, m);
 #endif
-      if (!swap_bc) return res;
+      if (!swap_bc) return return_type(std::move(ptr));
+      const auto& res = *ptr;
       value_type tr(res.size());
       for (int i = 0; i < m; ++i)
         for (int j = 0; j < m; ++j)
           tr[static_cast<size_t>(i) * m + j] =
               res[static_cast<size_t>(j) * m + i];
-      return tr;
+      return return_type(std::move(tr));
     }
 
     // TO BE REMOVED IN THE FUTURE:
@@ -957,14 +896,17 @@ namespace u3
       int rhoABmax = Rho(u3A,u3B,u3AB), rhoAB_Cmax = Rho(u3AB,u3C,u3ABC),
           rhoACmax = Rho(u3A,u3C,u3AC), rhoAC_Bmax = Rho(u3AC,u3B,u3ABC);
 
-      return get(u3B, u3A, u3ABC, u3C, u3AB, rhoABmax, rhoAB_Cmax,
-                 u3AC, rhoACmax, rhoAC_Bmax);
+      auto res = get(u3B, u3A, u3ABC, u3C, u3AB, rhoABmax, rhoAB_Cmax,
+                     u3AC, rhoACmax, rhoAC_Bmax);
+      return value_type(res.begin(), res.end());
     }
 
     friend U3Z6_db& u3z6db();
 
 #ifdef U3LIB_ENABLE_U3Z6_CACHE
     void clear() { cache_.clear(); }
+#else
+    void clear() { }
 #endif
   };
 
@@ -975,7 +917,7 @@ namespace u3
     return u3z6db;
   }
 
-  inline U3U6_db::value_type
+  inline U3U6_db::return_type
   U3U6_db::get(u3::irrep u3A, u3::irrep u3B, u3::irrep u3ABC, u3::irrep u3C,
                u3::irrep u3AB, int rhoABmax, int rhoAB_Cmax, u3::irrep u3BC,
                int rhoBCmax, int rhoA_BCmax)
@@ -996,11 +938,14 @@ namespace u3
     assert(rhoA_BCmax == Rho(u3A, u3BC, u3ABC));
 
     // Bypass cache for all six single-zero closed forms.
+    if (detail::is_scalar(u3A) || detail::is_scalar(u3B) ||
+        detail::is_scalar(u3C) || detail::is_scalar(u3AB) ||
+        detail::is_scalar(u3BC) || detail::is_scalar(u3ABC))
     {
       U3U6<coeffs_t> U_zero(rhoABmax, rhoAB_Cmax, rhoBCmax, rhoA_BCmax);
       if (detail::try_u3u6_zero(u3A, u3B, u3ABC, u3C, u3AB, rhoABmax,
                                 rhoAB_Cmax, u3BC, rhoBCmax, rhoA_BCmax, U_zero))
-        return std::move(U_zero.data());
+        return return_type(value_type(U_zero.data()));
     }
 
     auto make_key = [](const u3::irrep& A, const u3::irrep& B,
@@ -1036,7 +981,7 @@ namespace u3
           [](const u3::irrep&) { return false; });
       const auto& cn = res.canon;
 
-      value_type cached;
+      cached_type cached;
 #ifdef U3LIB_ENABLE_U3U6_CACHE
       const key_type key =
           make_key(cn[0], cn[1], cn[2], cn[3], cn[4], cn[5]);
@@ -1050,9 +995,11 @@ namespace u3
 #else
       cached = compute(cn[0], cn[1], cn[2], cn[3], cn[4], 1, 1, cn[5], 1, 1);
 #endif
-      double v = res.scale * cached[0];
+      if (res.scale == 1.0)
+        return return_type(std::move(cached));
+      double v = res.scale * (*cached)[0];
       if (std::fabs(v) < 1e-14) v = 0.0;
-      return {v};
+      return return_type(value_type{v});
     }
 
     // Multiplicity > 1: exact reversal symmetry U6(A,B,ABC,C;AB,BC) <->
@@ -1070,30 +1017,30 @@ namespace u3
 
     if (!use_rev)
     {
-      value_type res;
 #ifdef U3LIB_ENABLE_U3U6_CACHE
       const key_type key = make_key(u3A, u3B, u3ABC, u3C, u3AB, u3BC);
+      cached_type ptr;
       auto producer = [&u3A, &u3B, &u3ABC, &u3C, &u3AB, &u3BC, rhoABmax,
                        rhoAB_Cmax, rhoBCmax, rhoA_BCmax](key_type)
       {
         return compute(u3A, u3B, u3ABC, u3C, u3AB, rhoABmax, rhoAB_Cmax, u3BC,
                        rhoBCmax, rhoA_BCmax);
       };
-      auto accessor = [&res](const auto& element) { res = element.second; };
+      auto accessor = [&ptr](const auto& element) { ptr = element.second; };
       cache_.visit(key, producer, accessor);
+      return return_type(std::move(ptr));
 #else
-      res = compute(u3A, u3B, u3ABC, u3C, u3AB, rhoABmax, rhoAB_Cmax, u3BC,
-                    rhoBCmax, rhoA_BCmax);
+      return return_type(compute(u3A, u3B, u3ABC, u3C, u3AB, rhoABmax,
+                                 rhoAB_Cmax, u3BC, rhoBCmax, rhoA_BCmax));
 #endif
-      return res;
     }
 
     // Compute/fetch reversed U6(C, B, ABC, A; BC, AB) on cache miss and
     // transform back via the four interchange matrices Phi, caching the
-    // transformed result under key_orig so hot cache hits do zero extra work.
-    auto compute_via_rev = [&]() -> value_type
+    // transformed result under key_orig so hot cache hits are O(1) zero-copy.
+    auto compute_via_rev = [&]() -> cached_type
     {
-      value_type ur_vec;
+      cached_type ur_ptr;
 #ifdef U3LIB_ENABLE_U3U6_CACHE
       const key_type key_rev = make_key(u3C, u3B, u3ABC, u3A, u3BC, u3AB);
       auto prod_rev = [&u3A, &u3B, &u3ABC, &u3C, &u3AB, &u3BC, rhoABmax,
@@ -1102,23 +1049,23 @@ namespace u3
         return compute(u3C, u3B, u3ABC, u3A, u3BC, rhoBCmax, rhoA_BCmax, u3AB,
                        rhoABmax, rhoAB_Cmax);
       };
-      auto acc_rev = [&ur_vec](const auto& element)
-      { ur_vec = element.second; };
+      auto acc_rev = [&ur_ptr](const auto& element)
+      { ur_ptr = element.second; };
       cache_.visit(key_rev, prod_rev, acc_rev);
 #else
-      ur_vec = compute(u3C, u3B, u3ABC, u3A, u3BC, rhoBCmax, rhoA_BCmax, u3AB,
+      ur_ptr = compute(u3C, u3B, u3ABC, u3A, u3BC, rhoBCmax, rhoA_BCmax, u3AB,
                        rhoABmax, rhoAB_Cmax);
 #endif
 
       const U3U6<std::span<const double>> ur(
-          ur_vec, static_cast<size_t>(rhoBCmax),
+          *ur_ptr, static_cast<size_t>(rhoBCmax),
           static_cast<size_t>(rhoA_BCmax), static_cast<size_t>(rhoABmax),
           static_cast<size_t>(rhoAB_Cmax));
       const u3::irrep z3(0, 0);
       auto get_phi = [&z3](const u3::irrep& X, const u3::irrep& Y,
-                           const u3::irrep& Z, int m) -> value_type
+                           const u3::irrep& Z, int m) -> return_type
       {
-        if (m == 1) return {detail::phi3(X, Y, Z)};
+        if (m == 1) return return_type(value_type{detail::phi3(X, Y, Z)});
         return u3z6db().get(X, z3, Z, Y, X, 1, m, Y, 1, m);
       };
       const auto pAB = get_phi(u3A, u3B, u3AB, rhoABmax);
@@ -1155,18 +1102,18 @@ namespace u3
               }
               out(a, b, c, d) = (std::fabs(val) < 1e-14) ? 0.0 : val;
             }
-      return std::move(out.data());
+      return std::make_shared<const value_type>(out.data());
     };
 
 #ifdef U3LIB_ENABLE_U3U6_CACHE
     const key_type key_orig = make_key(u3A, u3B, u3ABC, u3C, u3AB, u3BC);
-    value_type res;
+    cached_type ptr;
     auto prod_orig = [&compute_via_rev](key_type) { return compute_via_rev(); };
-    auto acc_orig = [&res](const auto& element) { res = element.second; };
+    auto acc_orig = [&ptr](const auto& element) { ptr = element.second; };
     cache_.visit(key_orig, prod_orig, acc_orig);
-    return res;
+    return return_type(std::move(ptr));
 #else
-    return compute_via_rev();
+    return return_type(compute_via_rev());
 #endif
   }
 

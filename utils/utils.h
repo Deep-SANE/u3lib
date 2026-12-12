@@ -3,6 +3,7 @@
 
 #include <cstdlib>
 
+#include <SharedCoeffs.h>
 #include <so3Coeffs/wigner_backend.h>
 #include <so3Coeffs/SO3_CGC.h>
 #include <so3Coeffs/SO3_Racah.h>

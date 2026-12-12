@@ -2,6 +2,7 @@
 #define U3LIB_GLOBAL_DEFINITIONS_H
 
 #include <iostream>
+#include <type_traits>
 
 #include <ND.h>
 
@@ -151,6 +152,16 @@ namespace u3
       assert(coeffs_.size() == ndi_.cardinality());
     }
 
+    template <typename U>
+      requires (!std::is_same_v<T, U> && std::is_convertible_v<const U&, T>)
+    U3SO3(const U3SO3<U>& other)
+      : coeffs_(static_cast<T>(other.data()))
+    {
+      ndi_.add_dimensions(other.kappaAmax(), other.kappaBmax(),
+                          other.kappaCmax(), other.rhomax());
+      assert(coeffs_.size() == ndi_.cardinality());
+    }
+
     size_t size() const { return coeffs_.size(); }
   	bool empty() const { return coeffs_.empty(); }
   	const auto& data() const { return coeffs_; }
@@ -161,6 +172,7 @@ namespace u3
     size_t rhomax() const { return ndi_.dimension(3); }
 
     double& operator[](size_t i)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       assert(i < coeffs_.size());
       return coeffs_[i];
@@ -173,6 +185,7 @@ namespace u3
     }
 
     double& operator()(size_t k1, size_t k2, size_t k3, size_t rho)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       std::array multi_index = {k1, k2, k3, rho};
       size_t i = ndi_.to_linear(multi_index);
@@ -186,32 +199,37 @@ namespace u3
       return operator[](i);
     }
 
-    U3SO3& operator*=(double s) 
+    U3SO3& operator*=(double s)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       for (auto& x : coeffs_) x *= s;
       return *this;
     }
 
-    U3SO3 operator*(double s) const 
+    U3SO3 operator*(double s) const
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       U3SO3 result = *this;
       result *= s;
       return result;
     }
 
-    friend U3SO3 operator*(double s, const U3SO3& t) 
+    friend U3SO3 operator*(double s, const U3SO3& t)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(t.coeffs_[0])>>)
     {
       return t * s;
     }
 
-    U3SO3& operator/=(double s) 
+    U3SO3& operator/=(double s)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       assert(s != 0.0);
       for (auto& x : coeffs_) x /= s;
       return *this;
     }
 
-    U3SO3 operator/(double s) const 
+    U3SO3 operator/(double s) const
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       assert(s != 0.0);
       U3SO3 result = *this;
@@ -267,6 +285,16 @@ namespace u3
       assert(coeffs_.size() == ndi_.cardinality());
     }
 
+    template <typename U>
+      requires (!std::is_same_v<T, U> && std::is_convertible_v<const U&, T>)
+    U3U6(const U3U6<U>& other)
+      : coeffs_(static_cast<T>(other.data()))
+    {
+      ndi_.add_dimensions(other.rhoABmax(), other.rhoAB_Cmax(),
+                          other.rhoBCmax(), other.rhoA_BCmax());
+      assert(coeffs_.size() == ndi_.cardinality());
+    }
+
     size_t size() const { return coeffs_.size(); }
   	bool empty() const { return coeffs_.empty(); }
   	const auto& data() const { return coeffs_; }
@@ -277,6 +305,7 @@ namespace u3
     size_t rhoA_BCmax() const { return ndi_.dimension(3); }
 
     double& operator[](size_t i)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       assert(i < coeffs_.size());
       return coeffs_[i];
@@ -290,6 +319,7 @@ namespace u3
 
     double& operator()(size_t rhoAB, size_t rhoAB_C,
     				           size_t rhoBC, size_t rhoA_BC)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       std::array multi_index = {rhoAB, rhoAB_C, rhoBC, rhoA_BC};
       size_t i = ndi_.to_linear(multi_index);
@@ -352,6 +382,16 @@ namespace u3
       assert(coeffs_.size() == ndi_.cardinality());
     }
 
+    template <typename U>
+      requires (!std::is_same_v<T, U> && std::is_convertible_v<const U&, T>)
+    U3Z6(const U3Z6<U>& other)
+        : coeffs_(static_cast<T>(other.data()))
+    {
+      ndi_.add_dimensions(other.rhoABmax(), other.rhoAB_Cmax(),
+                          other.rhoACmax(), other.rhoAC_Bmax());
+      assert(coeffs_.size() == ndi_.cardinality());
+    }
+
     size_t size() const { return coeffs_.size(); }
   	bool empty() const { return coeffs_.empty(); }
   	const auto& data() const { return coeffs_; }
@@ -362,6 +402,7 @@ namespace u3
     size_t rhoAC_Bmax() const { return ndi_.dimension(3); }
 
     double& operator[](size_t i)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       assert(i < coeffs_.size());
       return coeffs_[i];
@@ -375,6 +416,7 @@ namespace u3
 
     double& operator()(size_t rhoAB, size_t rhoAB_C,
     				           size_t rhoAC, size_t rhoAC_B)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       std::array multi_index = {rhoAB, rhoAB_C, rhoAC, rhoAC_B};
       size_t i = ndi_.to_linear(multi_index);
@@ -441,6 +483,16 @@ namespace u3
       assert(coeffs_.size() == ndi_.cardinality());
     }
 
+    template <typename U>
+      requires (!std::is_same_v<T, U> && std::is_convertible_v<const U&, T>)
+    U3U9(const U3U9<U>& other)
+        : coeffs_(static_cast<T>(other.data()))
+    {
+      ndi_.add_dimensions(other.rhoACmax(), other.rhoBDmax(), other.rhoABCDmax(),
+                          other.rhoABmax(), other.rhoCDmax(), other.rhoACBDmax());
+      assert(coeffs_.size() == ndi_.cardinality());
+    }
+
     size_t size() const { return coeffs_.size(); }
   	bool empty() const { return coeffs_.empty(); }
   	const auto& data() const { return coeffs_; }
@@ -453,6 +505,7 @@ namespace u3
     size_t rhoACBDmax() const { return ndi_.dimension(5); }
 
     double& operator[](size_t i)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       assert(i < coeffs_.size());
       return coeffs_[i];
@@ -466,6 +519,7 @@ namespace u3
 
     double& operator()(size_t rhoAC, size_t rhoBD, size_t rhoABCD, 
     				           size_t rhoAB, size_t rhoCD, size_t rhoACBD)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       std::array multi_index = {rhoAC, rhoBD, rhoABCD, rhoAB, rhoCD, rhoACBD};
       size_t i = ndi_.to_linear(multi_index);

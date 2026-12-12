@@ -85,7 +85,11 @@ namespace u3
         const double val =
             std::sqrt(((L + 1.0) * (L + 2.0) / (2.0 * L + 3.0)) *
                       (N - L) * (N + L + 3.0));
+#ifdef ADD_SU3LIB_PHASE_U3SO3
         RME(0, 0) = is_lam0 ? -val : val;
+#else
+        RME(0, 0) = val;
+#endif
       }
       return RME;
     }
